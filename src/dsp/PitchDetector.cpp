@@ -12,9 +12,10 @@ void PitchDetector::prepare(
     sampleRate_ = sampleRate;
     minFrequencyHz_ = minFrequencyHz;
     maxFrequencyHz_ = maxFrequencyHz;
-    // Preallocate for the largest possible lag and window so neither detection
-    // path allocates on the audio thread.
-    const auto maxTauCap = static_cast<std::size_t>(std::ceil(sampleRate_ / minFrequencyHz_)) + 2;
+    // Preallocate for the largest possible lag (+1 neighbor for boundary
+    // parabolic interpolation) so neither detection path allocates on the
+    // audio thread.
+    const auto maxTauCap = static_cast<std::size_t>(std::ceil(sampleRate_ / minFrequencyHz_)) + 3;
     nsdf_.assign(maxTauCap, 0.0f);
     acf_.assign(maxTauCap, 0.0);
     divisor_.assign(maxTauCap, 0.0);
@@ -45,7 +46,9 @@ PitchResult PitchDetector::detectImpl(
     const float* samples, int numSamples, int advancedSamples, bool allowIncremental)
 {
     const auto unvoiced = [this]() -> PitchResult {
-        if (++unvoicedStreak_ >= kUnvoicedFramesToReset)
+        if (unvoicedStreak_ < kUnvoicedFramesToReset)
+            ++unvoicedStreak_;
+        if (unvoicedStreak_ >= kUnvoicedFramesToReset)
             previousF0Hz_ = 0.0f;
         return {};
     };
@@ -54,9 +57,9 @@ PitchResult PitchDetector::detectImpl(
         return unvoiced();
 
     const auto minTau = std::max(2, static_cast<int>(std::floor(sampleRate_ / maxFrequencyHz_)));
-    const auto maxTau = std::min({ numSamples - 2,
+    const auto maxTau = std::min({ numSamples - 3,
         static_cast<int>(std::ceil(sampleRate_ / minFrequencyHz_)),
-        static_cast<int>(nsdf_.size()) - 1 });
+        static_cast<int>(nsdf_.size()) - 2 });
     if (minTau >= maxTau)
         return unvoiced();
 
@@ -70,6 +73,7 @@ PitchResult PitchDetector::detectImpl(
     }
     const auto rms = std::sqrt(energy / static_cast<double>(numSamples));
 
+    const auto computeMaxTau = maxTau + 1;
     const auto canUpdate = allowIncremental
         && correlationCacheValid_
         && cachedWindowSize_ == numSamples
@@ -77,11 +81,11 @@ PitchResult PitchDetector::detectImpl(
         && advancedSamples < numSamples
         && numSamples <= static_cast<int>(previousWindow_.size());
     if (canUpdate) {
-        updateCorrelations(samples, numSamples, maxTau, advancedSamples);
+        updateCorrelations(samples, numSamples, computeMaxTau, advancedSamples);
         if (!std::isfinite(divisor_[0]) || !std::isfinite(acf_[0]))
-            recomputeCorrelations(samples, numSamples, maxTau);
+            recomputeCorrelations(samples, numSamples, computeMaxTau);
     } else {
-        recomputeCorrelations(samples, numSamples, maxTau);
+        recomputeCorrelations(samples, numSamples, computeMaxTau);
     }
     storeWindow(samples, numSamples);
 
@@ -166,7 +170,9 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
 {
     PitchResult result;
     const auto unvoiced = [this, &result]() -> PitchResult {
-        if (++unvoicedStreak_ >= kUnvoicedFramesToReset)
+        if (unvoicedStreak_ < kUnvoicedFramesToReset)
+            ++unvoicedStreak_;
+        if (unvoicedStreak_ >= kUnvoicedFramesToReset)
             previousF0Hz_ = 0.0f;
         return result;
     };
@@ -178,9 +184,10 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
     };
 
     // MPM: find the highest candidate peak, then pick the first (shortest-lag)
-    // peak within 93% of it. Two passes, no allocations.
+    // peak within 93% of it. Include boundary lags minTau..maxTau since
+    // neighbor lags minTau-1 and maxTau+1 are populated.
     auto globalPeak = 0.0f;
-    for (int tau = minTau + 1; tau < maxTau; ++tau) {
+    for (int tau = minTau; tau <= maxTau; ++tau) {
         if (isLocalPeak(tau))
             globalPeak = std::max(globalPeak, nsdf_[static_cast<std::size_t>(tau)]);
     }
@@ -189,7 +196,7 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
 
     auto bestTau = 0;
     auto bestValue = 0.0f;
-    for (int tau = minTau + 1; tau < maxTau; ++tau) {
+    for (int tau = minTau; tau <= maxTau; ++tau) {
         if (isLocalPeak(tau) && nsdf_[static_cast<std::size_t>(tau)] >= 0.93f * globalPeak) {
             bestTau = tau;
             bestValue = nsdf_[static_cast<std::size_t>(tau)];
@@ -208,7 +215,14 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
     if (std::abs(denom) > 1.0e-6f)
         refinedTau += 0.5f * (ym1 - yp1) / denom;
 
+    if (!std::isfinite(refinedTau) || refinedTau < 1.0f)
+        return unvoiced();
+
     result.f0Hz = static_cast<float>(sampleRate_ / refinedTau);
+    if (!std::isfinite(result.f0Hz)
+        || result.f0Hz < minFrequencyHz_ * 0.95f
+        || result.f0Hz > maxFrequencyHz_ * 1.05f)
+        return unvoiced();
     result.confidence = std::clamp(bestValue, 0.0f, 1.0f);
     result.voiced = true;
 

@@ -2,6 +2,7 @@
 #include "test_common.h"
 
 #include <cmath>
+#include <limits>
 
 namespace {
 float cents(float ratio)
@@ -56,4 +57,11 @@ int main()
     smoother.setRetuneTimeMs(0.0f);
     ratio = smoother.process(semitoneUp, 1);
     FT_EXPECT_NEAR(cents(ratio), 100.0f, 0.01f);
+
+    // Zero samples does not advance state; non-finite inputs do not latch NaN.
+    smoother.reset(1.0f);
+    smoother.setRetuneTimeMs(50.0f);
+    FT_EXPECT_NEAR(smoother.process(semitoneUp, 0), 1.0f, 1.0e-6f);
+    FT_EXPECT_TRUE(std::isfinite(smoother.process(std::numeric_limits<float>::quiet_NaN(), 1)));
+    FT_EXPECT_TRUE(std::isfinite(smoother.process(std::numeric_limits<float>::infinity(), 1)));
 }

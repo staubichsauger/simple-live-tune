@@ -3,9 +3,11 @@
 #include "plugin/PluginEditor.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 constexpr auto kFallbackBlockSize = 512;
+constexpr auto kBypassFadeSeconds = 0.008;
 }
 
 SimpleLiveTuneAudioProcessor::SimpleLiveTuneAudioProcessor()
@@ -60,9 +62,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout SimpleLiveTuneAudioProcessor
 
 void SimpleLiveTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    engine_.prepare(sampleRate, samplesPerBlock);
+    const auto safeRate = (std::isfinite(sampleRate) && sampleRate > 0.0) ? sampleRate : 48000.0;
+    engine_.prepare(safeRate, samplesPerBlock);
     monoBuffer_.setSize(1, std::max(samplesPerBlock, kFallbackBlockSize));
-    applyParametersToEngine();
+    stereoBypassStep_ = 1.0f / std::max(1.0f, static_cast<float>(safeRate * kBypassFadeSeconds));
+    const auto bypassed = applyParametersToEngine();
+    stereoBypassMix_ = bypassed ? 1.0f : 0.0f;
+    publishNeutralMeters();
 
     // The audio path is never buffered for analysis; the shifter's small
     // signal-dependent delay cannot be host-compensated, so we report zero.
@@ -71,7 +77,22 @@ void SimpleLiveTuneAudioProcessor::prepareToPlay(double sampleRate, int samplesP
 
 void SimpleLiveTuneAudioProcessor::releaseResources()
 {
+    reset();
+}
+
+void SimpleLiveTuneAudioProcessor::reset()
+{
     engine_.reset();
+    const auto bypassed = bypassParam_->load(std::memory_order_relaxed) >= 0.5f;
+    stereoBypassMix_ = bypassed ? 1.0f : 0.0f;
+    publishNeutralMeters();
+}
+
+void SimpleLiveTuneAudioProcessor::publishNeutralMeters()
+{
+    lastPitchHz_.store(0.0f, std::memory_order_relaxed);
+    currentRatio_.store(1.0f, std::memory_order_relaxed);
+    targetNote_.store(-1, std::memory_order_relaxed);
 }
 
 bool SimpleLiveTuneAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -83,12 +104,14 @@ bool SimpleLiveTuneAudioProcessor::isBusesLayoutSupported(const BusesLayout& lay
     return in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
 }
 
-void SimpleLiveTuneAudioProcessor::applyParametersToEngine()
+bool SimpleLiveTuneAudioProcessor::applyParametersToEngine()
 {
     simplelivetune::engine::TuneParameters params;
-    params.key = static_cast<int>(keyParam_->load(std::memory_order_relaxed));
-    params.scale = static_cast<simplelivetune::dsp::ScaleType>(
-        static_cast<int>(scaleParam_->load(std::memory_order_relaxed)));
+    const auto keyRaw = keyParam_->load(std::memory_order_relaxed);
+    const auto scaleRaw = scaleParam_->load(std::memory_order_relaxed);
+    params.key = std::isfinite(keyRaw) ? std::clamp(static_cast<int>(std::lround(keyRaw)), 0, 11) : 0;
+    const auto scaleIndex = std::isfinite(scaleRaw) ? std::clamp(static_cast<int>(std::lround(scaleRaw)), 0, 2) : 0;
+    params.scale = static_cast<simplelivetune::dsp::ScaleType>(scaleIndex);
     params.retuneTimeMs = retuneParam_->load(std::memory_order_relaxed);
     params.noteTransitionMs = transitionParam_->load(std::memory_order_relaxed);
     params.correctionAmount = amountParam_->load(std::memory_order_relaxed);
@@ -98,6 +121,7 @@ void SimpleLiveTuneAudioProcessor::applyParametersToEngine()
     params.gateDb = gateParam_->load(std::memory_order_relaxed);
     params.bypass = bypassParam_->load(std::memory_order_relaxed) >= 0.5f;
     engine_.setParameters(params);
+    return params.bypass;
 }
 
 void SimpleLiveTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -109,10 +133,12 @@ void SimpleLiveTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer
     if (numChannels == 0 || numSamples == 0)
         return;
 
-    applyParametersToEngine();
+    const auto bypassed = applyParametersToEngine();
 
     // The engine is mono: stereo input is summed to mid before correction and
-    // the corrected signal is written to all output channels.
+    // the corrected signal is written to all output channels. When bypassed,
+    // stereo dry channels are preserved via a smooth crossfade while the engine
+    // stays warm.
     const auto capacity = monoBuffer_.getNumSamples();
     if (monoBuffer_.getNumChannels() <= 0 || capacity <= 0)
         return;
@@ -123,6 +149,8 @@ void SimpleLiveTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer
 
         if (numChannels == 1) {
             std::copy_n(buffer.getReadPointer(0) + position, count, mono);
+            engine_.process(mono, mono, count);
+            std::copy_n(mono, count, buffer.getWritePointer(0) + position);
         } else {
             const auto gain = 1.0f / static_cast<float>(numChannels);
             std::copy_n(buffer.getReadPointer(0) + position, count, mono);
@@ -133,12 +161,29 @@ void SimpleLiveTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer
             }
             for (int i = 0; i < count; ++i)
                 mono[i] *= gain;
+
+            engine_.process(mono, mono, count);
+
+            const auto bypassTarget = bypassed ? 1.0f : 0.0f;
+            if (!bypassed && stereoBypassMix_ <= 0.0f) {
+                for (int channel = 0; channel < numChannels; ++channel)
+                    std::copy_n(mono, count, buffer.getWritePointer(channel) + position);
+            } else if (bypassed && stereoBypassMix_ >= 1.0f) {
+                // Stereo dry buffer is already in place; keep it untouched.
+            } else {
+                for (int i = 0; i < count; ++i) {
+                    if (stereoBypassMix_ < bypassTarget)
+                        stereoBypassMix_ = std::min(bypassTarget, stereoBypassMix_ + stereoBypassStep_);
+                    else if (stereoBypassMix_ > bypassTarget)
+                        stereoBypassMix_ = std::max(bypassTarget, stereoBypassMix_ - stereoBypassStep_);
+                    const auto wet = mono[i];
+                    for (int channel = 0; channel < numChannels; ++channel) {
+                        auto* out = buffer.getWritePointer(channel) + position;
+                        out[i] = wet + stereoBypassMix_ * (out[i] - wet);
+                    }
+                }
+            }
         }
-
-        engine_.process(mono, mono, count);
-
-        for (int channel = 0; channel < numChannels; ++channel)
-            std::copy_n(mono, count, buffer.getWritePointer(channel) + position);
 
         position += count;
     }

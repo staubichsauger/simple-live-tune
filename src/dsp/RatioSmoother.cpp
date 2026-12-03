@@ -14,7 +14,9 @@ void RatioSmoother::prepare(double sampleRate)
 
 void RatioSmoother::reset(float ratio)
 {
-    currentRatio_ = std::max(ratio, 0.01f);
+    if (!std::isfinite(ratio))
+        ratio = 1.0f;
+    currentRatio_ = std::clamp(ratio, 0.01f, 100.0f);
     currentCents_ = 1200.0f * std::log2(currentRatio_);
     transitionActive_ = false;
 }
@@ -52,7 +54,12 @@ void RatioSmoother::updateAlpha()
 
 float RatioSmoother::process(float targetRatio, int numSamples)
 {
-    targetRatio = std::max(targetRatio, 0.01f);
+    if (numSamples <= 0)
+        return currentRatio_;
+
+    if (!std::isfinite(targetRatio))
+        targetRatio = 1.0f;
+    targetRatio = std::clamp(targetRatio, 0.01f, 100.0f);
     const auto targetCents = correctionAmount_ * 1200.0f * std::log2(targetRatio);
 
     auto alpha = transitionActive_ ? transitionAlpha_ : alphaPerSample_;

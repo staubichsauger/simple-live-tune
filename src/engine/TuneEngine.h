@@ -65,6 +65,9 @@ private:
     float vibratoAlpha_ = 0.0125f;
     int previousMappedNote_ = -1;
     int unvoicedHops_ = 0;
+    int unvoicedHoldHops_ = 30;
+    float bypassMix_ = 0.0f;
+    float bypassStep_ = 0.0025f;
     bool parametersInitialized_ = false;
     bool prepared_ = false;
 };

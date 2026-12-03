@@ -29,22 +29,32 @@ void PitchShifter::reset()
 
 void PitchShifter::setRatio(float ratio)
 {
+    if (!std::isfinite(ratio))
+        ratio = 1.0f;
     ratio_ = std::clamp(ratio, 0.5f, 2.0f);
 }
 
 void PitchShifter::setPitchPeriodSamples(float periodSamples)
 {
-    periodSamples_ = std::clamp(periodSamples, 8.0f, std::min(2048.0f, maxDelaySamples_ * 0.5f));
+    if (!std::isfinite(periodSamples))
+        return;
+    periodSamples_ = std::clamp(periodSamples, 8.0f, maxDelaySamples_ * 0.5f);
 }
 
 float PitchShifter::readInterpolated(float delaySamples) const
 {
-    delaySamples = std::clamp(delaySamples, 1.0f, maxDelaySamples_);
-    const auto readPos = static_cast<float>(writeIndex_) - delaySamples;
-    auto base = static_cast<int>(std::floor(readPos));
-    const auto frac = readPos - static_cast<float>(base);
+    if (!std::isfinite(delaySamples))
+        delaySamples = kMinDelaySamples;
+    delaySamples = std::clamp(delaySamples, kMinDelaySamples, maxDelaySamples_);
+
+    // Split delay into integer/fractional parts before subtracting from
+    // writeIndex_ to preserve full 24-bit fractional precision and guarantee
+    // base + 2 <= writeIndex_.
+    const auto intDelay = static_cast<int>(std::ceil(delaySamples));
+    const auto frac = static_cast<float>(intDelay) - delaySamples;
     const auto size = static_cast<int>(buffer_.size());
-    while (base < 0)
+    auto base = writeIndex_ - intDelay;
+    if (base < 0)
         base += size;
 
     const auto at = [&](int offset) {
@@ -71,7 +81,7 @@ void PitchShifter::startCrossfade(float jumpAmount)
     fadeLength_ = std::max(8, static_cast<int>(fadeLen));
     fadeRemaining_ = fadeLength_;
     fadeDelay_ = delay_;
-    delay_ += jumpAmount;
+    delay_ = std::clamp(delay_ + jumpAmount, kMinDelaySamples, maxDelaySamples_);
 }
 
 float PitchShifter::processSample(float input)
@@ -88,13 +98,27 @@ float PitchShifter::processSample(float input)
     if (fadeRemaining_ > 0)
         fadeDelay_ += drift;
 
-    // Guard so the outgoing tap cannot drift past the write head (or too far
-    // back) while a crossfade is still in progress.
-    const auto fadeGuard = std::abs(drift) * static_cast<float>(maxFadeSamples_);
-    if (delay_ < kMinDelaySamples + fadeGuard)
-        startCrossfade(periodSamples_);
-    else if (delay_ > kMinDelaySamples + periodSamples_ + fadeGuard)
-        startCrossfade(-periodSamples_);
+    // Only start a new crossfade once any active fade has completed, and jump
+    // by an integer multiple of periodSamples_ in one step so sudden period
+    // shrinks cannot trigger consecutive clobbering splices.
+    if (fadeRemaining_ == 0) {
+        const auto absDrift = std::abs(drift);
+        auto fadeLen = static_cast<float>(maxFadeSamples_);
+        if (absDrift > 1.0e-4f)
+            fadeLen = std::min(fadeLen, 0.45f * periodSamples_ / absDrift);
+        const auto actualFadeLen = std::max(8, static_cast<int>(fadeLen));
+        const auto fadeGuard = absDrift * static_cast<float>(actualFadeLen);
+        const auto lowerBound = kMinDelaySamples + fadeGuard;
+        const auto upperBound = lowerBound + periodSamples_;
+
+        if (delay_ < lowerBound) {
+            const auto periods = std::max(1.0f, std::ceil((lowerBound - delay_) / periodSamples_));
+            startCrossfade(periods * periodSamples_);
+        } else if (delay_ > upperBound) {
+            const auto periods = std::max(1.0f, std::ceil((delay_ - upperBound) / periodSamples_));
+            startCrossfade(-periods * periodSamples_);
+        }
+    }
 
     auto out = readInterpolated(delay_);
     if (fadeRemaining_ > 0) {

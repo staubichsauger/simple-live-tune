@@ -12,8 +12,10 @@ public:
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
+    juce::AudioProcessorParameter* getBypassParameter() const override { return apvts_.getParameter("bypass"); }
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -42,11 +44,14 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    void applyParametersToEngine();
+    bool applyParametersToEngine();
+    void publishNeutralMeters();
 
     juce::AudioProcessorValueTreeState apvts_;
     simplelivetune::engine::TuneEngine engine_;
     juce::AudioBuffer<float> monoBuffer_;
+    float stereoBypassMix_ = 0.0f;
+    float stereoBypassStep_ = 0.0025f;
 
     std::atomic<float>* keyParam_ = nullptr;
     std::atomic<float>* scaleParam_ = nullptr;

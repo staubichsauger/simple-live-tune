@@ -255,6 +255,79 @@ void testUnpreparedAndNonFiniteInputs()
     FT_EXPECT_TRUE(result.voiced);
     FT_EXPECT_NEAR(centsBetween(result.f0Hz, 440.0f), 0.0f, 45.0f);
 }
+
+void testSmoothBypassToggle()
+{
+    const auto input = makeSine(430.0f, 0.8, 0.4f);
+    std::vector<float> output(input.size());
+
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    simplelivetune::engine::TuneParameters params;
+    params.retuneTimeMs = 0.0f;
+    engine.setParameters(params);
+
+    const auto half = input.size() / 2;
+    engine.process(input.data(), output.data(), static_cast<int>(half));
+    params.bypass = true;
+    engine.setParameters(params);
+    engine.process(input.data() + half, output.data() + half, static_cast<int>(input.size() - half));
+
+    // Toggle transition must be smooth (no ~0.7 hard step).
+    auto maxStepAroundToggle = 0.0f;
+    for (std::size_t i = half - 16; i < half + 512; ++i)
+        maxStepAroundToggle = std::max(maxStepAroundToggle, std::abs(output[i] - output[i - 1]));
+    FT_EXPECT_TRUE(maxStepAroundToggle < 0.08f);
+}
+
+void testVibratoLegatoNoOvershoot()
+{
+    // Glide A3 (220 Hz) -> E4 (329.63 Hz) over 150 ms with vibrato = 1.0.
+    constexpr auto totalSeconds = 0.9;
+    std::vector<float> input(static_cast<std::size_t>(sampleRate * totalSeconds));
+    double phase = 0.0;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto t = static_cast<double>(i) / sampleRate;
+        double hz = 220.0;
+        if (t >= 0.25 && t < 0.40) {
+            const auto frac = (t - 0.25) / 0.15;
+            hz = 220.0 * std::exp2(7.0 * frac / 12.0);
+        } else if (t >= 0.40) {
+            hz = 329.6275569;
+        }
+        phase += 2.0 * std::numbers::pi * hz / sampleRate;
+        input[i] = 0.4f * static_cast<float>(std::sin(phase));
+    }
+
+    std::vector<float> output(input.size());
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    simplelivetune::engine::TuneParameters params;
+    params.retuneTimeMs = 20.0f;
+    params.vibratoAmount = 1.0f;
+    engine.setParameters(params);
+    engine.process(input.data(), output.data(), static_cast<int>(input.size()));
+
+    simplelivetune::dsp::PitchDetector detector;
+    detector.prepare(sampleRate);
+    auto maxOvershootCents = 0.0f;
+    for (auto start = 0.40; start + 0.06 < totalSeconds; start += 0.02) {
+        const auto offset = static_cast<int>(sampleRate * start);
+        const auto res = detector.detect(output.data() + offset, static_cast<int>(sampleRate * 0.06));
+        if (res.voiced)
+            maxOvershootCents = std::max(maxOvershootCents, centsBetween(res.f0Hz, 329.6275569f));
+    }
+    FT_EXPECT_TRUE(maxOvershootCents < 60.0f);
+}
+
+void testEmptyCustomScaleFallsBackToUnity()
+{
+    simplelivetune::dsp::ScaleMapper mapper;
+    mapper.setScale(simplelivetune::dsp::ScaleType::Custom);
+    FT_EXPECT_NEAR(mapper.mapFrequency(440.0f), 0.0f, 1.0e-6f);
+    FT_EXPECT_NEAR(mapper.targetRatio(440.0f), 1.0f, 1.0e-6f);
+    FT_EXPECT_TRUE(mapper.lastMappedMidiNote() == -1);
+}
 }
 
 int main()
@@ -266,4 +339,7 @@ int main()
     testBlockSizeIndependence();
     testRepeatedUnchangedParametersPreserveOutput();
     testUnpreparedAndNonFiniteInputs();
+    testSmoothBypassToggle();
+    testVibratoLegatoNoOvershoot();
+    testEmptyCustomScaleFallsBackToUnity();
 }

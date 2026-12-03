@@ -53,10 +53,12 @@ bool ScaleMapper::isAllowedMidi(int midiNote) const
 
 float ScaleMapper::mapFrequency(float f0Hz)
 {
-    if (f0Hz <= 0.0f)
+    if (!std::isfinite(f0Hz) || f0Hz <= 0.0f)
         return 0.0f;
 
     const auto midi = hzToMidiFloat(f0Hz);
+    if (!std::isfinite(midi))
+        return 0.0f;
     if (heldMidiNote_ >= 0 && isAllowedMidi(heldMidiNote_)) {
         const auto centsFromHeld = (midi - static_cast<float>(heldMidiNote_)) * 100.0f;
         if (std::abs(centsFromHeld) <= hysteresisCents_)
@@ -65,7 +67,8 @@ float ScaleMapper::mapFrequency(float f0Hz)
 
     auto nearest = 0;
     auto bestDistance = std::numeric_limits<float>::infinity();
-    const auto center = static_cast<int>(std::lround(midi));
+    const auto clampedMidi = std::clamp(midi, -1000.0f, 1000.0f);
+    const auto center = static_cast<int>(std::lround(clampedMidi));
     for (int note = center - 24; note <= center + 24; ++note) {
         if (!isAllowedMidi(note))
             continue;
@@ -75,6 +78,9 @@ float ScaleMapper::mapFrequency(float f0Hz)
             nearest = note;
         }
     }
+
+    if (!std::isfinite(bestDistance))
+        return 0.0f;
 
     heldMidiNote_ = nearest;
     return midiToHz(nearest);

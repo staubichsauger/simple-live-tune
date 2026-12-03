@@ -68,4 +68,33 @@ int main()
     const auto lag = static_cast<std::size_t>(PitchShifter::kMinDelaySamples);
     for (std::size_t i = lag + 1; i < 4096; ++i)
         FT_EXPECT_NEAR(output[i], input[i - lag], 1.0e-6f);
+
+    // 3. Sudden period shrink (220 -> 880 Hz) must not clobber active crossfades.
+    shifter.reset();
+    shifter.setPitchPeriodSamples(static_cast<float>(sampleRate / 220.0));
+    shifter.setRatio(1.06f);
+    std::vector<float> jumpOut(4096);
+    for (std::size_t i = 0; i < 2048; ++i)
+        jumpOut[i] = shifter.processSample(input[i]);
+    shifter.setPitchPeriodSamples(static_cast<float>(sampleRate / 880.0));
+    auto maxJumpStep = 0.0f;
+    for (std::size_t i = 2048; i < 4096; ++i) {
+        jumpOut[i] = shifter.processSample(input[i]);
+        maxJumpStep = std::max(maxJumpStep, std::abs(jumpOut[i] - jumpOut[i - 1]));
+    }
+    FT_EXPECT_TRUE(maxJumpStep < 0.15f);
+
+    // 4. At 192 kHz, a 75 Hz period (2560 samples) must not be capped at 2048.
+    PitchShifter highRate;
+    highRate.prepare(192000.0);
+    highRate.setPitchPeriodSamples(2560.0f);
+    highRate.setRatio(1.05f);
+    auto maxHighRateDelay = 0.0f;
+    for (int i = 0; i < 10000; ++i) {
+        const auto s = 0.4f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 75.0 * static_cast<double>(i) / 192000.0));
+        const auto y = highRate.processSample(s);
+        FT_EXPECT_TRUE(std::isfinite(y));
+        maxHighRateDelay = std::max(maxHighRateDelay, highRate.currentDelaySamples());
+    }
+    FT_EXPECT_TRUE(maxHighRateDelay > 2200.0f);
 }

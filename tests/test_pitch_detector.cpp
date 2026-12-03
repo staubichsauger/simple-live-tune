@@ -108,6 +108,22 @@ void testNonFiniteRecovery()
     }
     FT_EXPECT_TRUE(recoveredFrames > 100);
 }
+
+void testTopRangeBoundaryPeak()
+{
+    // At 12 kHz analysis rate, 1000 Hz has lag tau == 12 == minTau.
+    constexpr auto sampleRate = 12000.0;
+    constexpr auto windowSize = 480;
+    std::vector<float> signal(windowSize);
+    for (int i = 0; i < windowSize; ++i)
+        signal[static_cast<std::size_t>(i)] = 0.5f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1000.0 * static_cast<double>(i) / sampleRate));
+
+    simplelivetune::dsp::PitchDetector detector;
+    detector.prepare(sampleRate, 70.0f, 1000.0f, windowSize);
+    const auto result = detector.detect(signal.data(), windowSize);
+    FT_EXPECT_TRUE(result.voiced);
+    FT_EXPECT_NEAR(centsBetween(result.f0Hz, 1000.0f), 0.0f, 10.0f);
+}
 }
 
 int main()
@@ -144,4 +160,5 @@ int main()
     testIncrementalMatchesFullRecomputation();
     testIncrementalLongRunDrift();
     testNonFiniteRecovery();
+    testTopRangeBoundaryPeak();
 }

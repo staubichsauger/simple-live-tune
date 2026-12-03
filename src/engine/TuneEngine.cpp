@@ -8,6 +8,8 @@ namespace simplelivetune::engine {
 
 namespace {
 constexpr auto kVibratoTrackerCutoffHz = 1.5;
+constexpr auto kUnvoicedHoldSeconds = 0.040;
+constexpr auto kBypassFadeSeconds = 0.008;
 }
 
 void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
@@ -17,6 +19,7 @@ void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     sampleRate_ = sampleRate;
     downsampler_.prepare(sampleRate_, 12000.0);
     analysisSampleRate_ = downsampler_.outputSampleRate();
+    hopSize_ = std::max(16, 16 * downsampler_.factor());
     detectorWindow_ = static_cast<int>(std::clamp(analysisSampleRate_ * 0.04, 384.0, 4096.0));
     // Ring and window are in analysis-rate samples; sized in prepare so the
     // audio thread never allocates.
@@ -27,9 +30,14 @@ void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     shifter_.prepare(sampleRate_);
     const auto hopRate = sampleRate_ / static_cast<double>(hopSize_);
     vibratoAlpha_ = static_cast<float>(1.0 - std::exp(-2.0 * std::numbers::pi * kVibratoTrackerCutoffHz / hopRate));
+    unvoicedHoldHops_ = std::max(1, static_cast<int>(std::lround(kUnvoicedHoldSeconds * hopRate)));
+    bypassStep_ = 1.0f / std::max(1.0f, static_cast<float>(sampleRate_ * kBypassFadeSeconds));
+    const auto hadParameters = parametersInitialized_;
     parametersInitialized_ = false;
     prepared_ = true;
     reset();
+    if (hadParameters)
+        setParameters(parameters_);
 }
 
 void TuneEngine::reset()
@@ -48,26 +56,38 @@ void TuneEngine::reset()
     slowInputCents_ = 0.0f;
     previousMappedNote_ = -1;
     unvoicedHops_ = 0;
+    bypassMix_ = parameters_.bypass ? 1.0f : 0.0f;
 }
 
 void TuneEngine::setParameters(const TuneParameters& parameters)
 {
+    auto clean = parameters;
+    clean.retuneTimeMs = std::isfinite(clean.retuneTimeMs) ? std::max(0.0f, clean.retuneTimeMs) : 20.0f;
+    clean.noteTransitionMs = std::isfinite(clean.noteTransitionMs) ? std::max(0.0f, clean.noteTransitionMs) : 60.0f;
+    clean.correctionAmount = std::isfinite(clean.correctionAmount) ? std::clamp(clean.correctionAmount, 0.0f, 1.0f) : 1.0f;
+    clean.vibratoAmount = std::isfinite(clean.vibratoAmount) ? std::clamp(clean.vibratoAmount, 0.0f, 1.0f) : 0.0f;
+    clean.toleranceCents = std::isfinite(clean.toleranceCents) ? std::max(0.0f, clean.toleranceCents) : 0.0f;
+    clean.confidenceThreshold = std::isfinite(clean.confidenceThreshold) ? std::clamp(clean.confidenceThreshold, 0.0f, 1.0f) : 0.95f;
+    clean.gateDb = std::isfinite(clean.gateDb) ? std::clamp(clean.gateDb, -120.0f, 0.0f) : -45.0f;
+
     const auto force = !parametersInitialized_;
-    if (force || parameters.key != parameters_.key)
-        mapper_.setKey(parameters.key);
-    if (force || parameters.scale != parameters_.scale)
-        mapper_.setScale(parameters.scale);
-    if (force || parameters.confidenceThreshold != parameters_.confidenceThreshold)
-        detector_.setConfidenceThreshold(parameters.confidenceThreshold);
-    if (force || parameters.gateDb != parameters_.gateDb)
-        detector_.setMinimumRmsLevel(std::pow(10.0f, parameters.gateDb / 20.0f));
-    if (force || parameters.retuneTimeMs != parameters_.retuneTimeMs)
-        smoother_.setRetuneTimeMs(parameters.retuneTimeMs);
-    if (force || parameters.noteTransitionMs != parameters_.noteTransitionMs)
-        smoother_.setNoteTransitionTimeMs(parameters.noteTransitionMs);
-    if (force || parameters.correctionAmount != parameters_.correctionAmount)
-        smoother_.setCorrectionAmount(parameters.correctionAmount);
-    parameters_ = parameters;
+    if (force || clean.key != parameters_.key)
+        mapper_.setKey(clean.key);
+    if (force || clean.scale != parameters_.scale)
+        mapper_.setScale(clean.scale);
+    if (force || clean.confidenceThreshold != parameters_.confidenceThreshold)
+        detector_.setConfidenceThreshold(clean.confidenceThreshold);
+    if (force || clean.gateDb != parameters_.gateDb)
+        detector_.setMinimumRmsLevel(std::pow(10.0f, clean.gateDb / 20.0f));
+    if (force || clean.retuneTimeMs != parameters_.retuneTimeMs)
+        smoother_.setRetuneTimeMs(clean.retuneTimeMs);
+    if (force || clean.noteTransitionMs != parameters_.noteTransitionMs)
+        smoother_.setNoteTransitionTimeMs(clean.noteTransitionMs);
+    if (force || clean.correctionAmount != parameters_.correctionAmount)
+        smoother_.setCorrectionAmount(clean.correctionAmount);
+    if (force)
+        bypassMix_ = clean.bypass ? 1.0f : 0.0f;
+    parameters_ = clean;
     parametersInitialized_ = true;
 }
 
@@ -90,20 +110,23 @@ void TuneEngine::runControlHop()
         shifter_.setPitchPeriodSamples(static_cast<float>(sampleRate_ / pitch.f0Hz));
 
         const auto inputCents = 1200.0f * std::log2(pitch.f0Hz / 440.0f);
-        if (!vibratoTrackerActive_) {
-            slowInputCents_ = inputCents;
-            vibratoTrackerActive_ = true;
-        }
-        slowInputCents_ += vibratoAlpha_ * (inputCents - slowInputCents_);
-        const auto vibratoCents = inputCents - slowInputCents_;
-
         const auto mappedHz = mapper_.mapFrequency(pitch.f0Hz);
         if (mappedHz > 0.0f) {
             const auto mappedNote = mapper_.lastMappedMidiNote();
             if (mappedNote != previousMappedNote_) {
                 smoother_.beginNoteTransition();
+                // Re-seed the slow vibrato tracker on note changes so legato
+                // interval glides do not overshoot the new target note.
+                slowInputCents_ = inputCents;
+                vibratoTrackerActive_ = true;
                 previousMappedNote_ = mappedNote;
+            } else if (!vibratoTrackerActive_) {
+                slowInputCents_ = inputCents;
+                vibratoTrackerActive_ = true;
             }
+            slowInputCents_ += vibratoAlpha_ * (inputCents - slowInputCents_);
+            const auto vibratoCents = inputCents - slowInputCents_;
+
             const auto noteCents = 1200.0f * std::log2(mappedHz / 440.0f);
             // Only pull the pitch to the edge of the tolerance zone; leave it
             // untouched if it is already within +/- toleranceCents of the note.
@@ -112,16 +135,20 @@ void TuneEngine::runControlHop()
                 -parameters_.toleranceCents, parameters_.toleranceCents);
             const auto targetOutputCents = noteCents + allowedDeviation
                 + parameters_.vibratoAmount * vibratoCents;
-            targetRatio_ = std::exp2((targetOutputCents - inputCents) / 1200.0f);
+            const auto correctionCents = std::clamp(targetOutputCents - inputCents, -1200.0f, 1200.0f);
+            targetRatio_ = std::exp2(correctionCents / 1200.0f);
         } else {
             targetRatio_ = 1.0f;
+            vibratoTrackerActive_ = false;
         }
     } else {
         targetRatio_ = 1.0f;
         vibratoTrackerActive_ = false;
         // Hold the last pitch briefly (display continuity across consonants),
         // then report silence so UIs can show gaps.
-        if (++unvoicedHops_ >= 30)
+        if (unvoicedHops_ < unvoicedHoldHops_)
+            ++unvoicedHops_;
+        if (unvoicedHops_ >= unvoicedHoldHops_)
             lastPitchHz_ = 0.0f;
     }
 }
@@ -137,6 +164,7 @@ void TuneEngine::process(const float* input, float* output, int numSamples)
         return;
     }
 
+    const auto bypassTarget = parameters_.bypass ? 1.0f : 0.0f;
     for (int i = 0; i < numSamples; ++i) {
         const auto sample = std::isfinite(input[i]) ? input[i] : 0.0f;
         float analysisSample = 0.0f;
@@ -146,14 +174,19 @@ void TuneEngine::process(const float* input, float* output, int numSamples)
         }
         if (hopCounter_ == 0)
             runControlHop();
-        hopCounter_ = (hopCounter_ + 1) % hopSize_;
+        if (++hopCounter_ >= hopSize_)
+            hopCounter_ = 0;
 
         const auto ratio = smoother_.process(parameters_.bypass ? 1.0f : targetRatio_, 1);
         shifter_.setRatio(ratio);
         // Always feed the shifter so its buffer stays warm across bypass
-        // toggles; bypass only selects the output.
+        // toggles; crossfade dry/wet smoothly to avoid clicks.
         const auto shifted = shifter_.processSample(sample);
-        output[i] = parameters_.bypass ? sample : shifted;
+        if (bypassMix_ < bypassTarget)
+            bypassMix_ = std::min(bypassTarget, bypassMix_ + bypassStep_);
+        else if (bypassMix_ > bypassTarget)
+            bypassMix_ = std::max(bypassTarget, bypassMix_ - bypassStep_);
+        output[i] = shifted + bypassMix_ * (sample - shifted);
     }
 }
 
