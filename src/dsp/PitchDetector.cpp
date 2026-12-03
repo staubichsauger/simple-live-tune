@@ -63,6 +63,11 @@ PitchResult PitchDetector::detectImpl(
     auto energy = 0.0;
     for (int i = 0; i < numSamples; ++i)
         energy += static_cast<double>(samples[i]) * samples[i];
+    if (!std::isfinite(energy)) {
+        cachedWindowSize_ = 0;
+        correlationCacheValid_ = false;
+        return unvoiced();
+    }
     const auto rms = std::sqrt(energy / static_cast<double>(numSamples));
 
     const auto canUpdate = allowIncremental
@@ -71,10 +76,13 @@ PitchResult PitchDetector::detectImpl(
         && advancedSamples > 0
         && advancedSamples < numSamples
         && numSamples <= static_cast<int>(previousWindow_.size());
-    if (canUpdate)
+    if (canUpdate) {
         updateCorrelations(samples, numSamples, maxTau, advancedSamples);
-    else
+        if (!std::isfinite(divisor_[0]) || !std::isfinite(acf_[0]))
+            recomputeCorrelations(samples, numSamples, maxTau);
+    } else {
         recomputeCorrelations(samples, numSamples, maxTau);
+    }
     storeWindow(samples, numSamples);
 
     if (rms < static_cast<double>(minimumRms_))

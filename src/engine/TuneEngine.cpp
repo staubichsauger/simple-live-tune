@@ -12,6 +12,8 @@ constexpr auto kVibratoTrackerCutoffHz = 1.5;
 
 void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
 {
+    if (!std::isfinite(sampleRate) || sampleRate <= 0.0)
+        sampleRate = 48000.0;
     sampleRate_ = sampleRate;
     downsampler_.prepare(sampleRate_, 12000.0);
     analysisSampleRate_ = downsampler_.outputSampleRate();
@@ -26,6 +28,7 @@ void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     const auto hopRate = sampleRate_ / static_cast<double>(hopSize_);
     vibratoAlpha_ = static_cast<float>(1.0 - std::exp(-2.0 * std::numbers::pi * kVibratoTrackerCutoffHz / hopRate));
     parametersInitialized_ = false;
+    prepared_ = true;
     reset();
 }
 
@@ -125,9 +128,19 @@ void TuneEngine::runControlHop()
 
 void TuneEngine::process(const float* input, float* output, int numSamples)
 {
+    if (input == nullptr || output == nullptr || numSamples <= 0)
+        return;
+
+    if (!prepared_) {
+        for (int i = 0; i < numSamples; ++i)
+            output[i] = std::isfinite(input[i]) ? input[i] : 0.0f;
+        return;
+    }
+
     for (int i = 0; i < numSamples; ++i) {
+        const auto sample = std::isfinite(input[i]) ? input[i] : 0.0f;
         float analysisSample = 0.0f;
-        if (downsampler_.processSample(input[i], analysisSample)) {
+        if (downsampler_.processSample(sample, analysisSample)) {
             analysisRing_.push(analysisSample);
             ++analysisSamplesSinceDetection_;
         }
@@ -139,8 +152,8 @@ void TuneEngine::process(const float* input, float* output, int numSamples)
         shifter_.setRatio(ratio);
         // Always feed the shifter so its buffer stays warm across bypass
         // toggles; bypass only selects the output.
-        const auto shifted = shifter_.processSample(input[i]);
-        output[i] = parameters_.bypass ? input[i] : shifted;
+        const auto shifted = shifter_.processSample(sample);
+        output[i] = parameters_.bypass ? sample : shifted;
     }
 }
 

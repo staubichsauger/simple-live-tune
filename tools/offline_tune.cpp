@@ -1,9 +1,11 @@
 #include "engine/TuneEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -14,18 +16,25 @@ struct WavData {
     std::vector<float> samples;
 };
 
-uint32_t readU32(std::istream& in)
+bool readU32(std::istream& in, uint32_t& out)
 {
     uint8_t b[4] {};
     in.read(reinterpret_cast<char*>(b), 4);
-    return static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) | (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
+    if (in.gcount() != 4)
+        return false;
+    out = static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8)
+        | (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
+    return true;
 }
 
-uint16_t readU16(std::istream& in)
+bool readU16(std::istream& in, uint16_t& out)
 {
     uint8_t b[2] {};
     in.read(reinterpret_cast<char*>(b), 2);
-    return static_cast<uint16_t>(b[0]) | (static_cast<uint16_t>(b[1]) << 8);
+    if (in.gcount() != 2)
+        return false;
+    out = static_cast<uint16_t>(b[0]) | (static_cast<uint16_t>(b[1]) << 8);
+    return true;
 }
 
 void writeU32(std::ostream& out, uint32_t value)
@@ -46,74 +55,129 @@ bool readWav(const std::string& path, WavData& wav)
     if (!in)
         return false;
 
+    in.seekg(0, std::ios::end);
+    const auto fileSizePos = in.tellg();
+    if (fileSizePos < 12)
+        return false;
+    const auto fileSize = static_cast<uint64_t>(fileSizePos);
+    in.seekg(0, std::ios::beg);
+
     char id[4] {};
     in.read(id, 4);
-    readU32(in);
+    uint32_t riffSize = 0;
     char wave[4] {};
+    if (in.gcount() != 4 || !readU32(in, riffSize))
+        return false;
     in.read(wave, 4);
-    if (std::string(id, 4) != "RIFF" || std::string(wave, 4) != "WAVE")
+    if (in.gcount() != 4 || std::string(id, 4) != "RIFF" || std::string(wave, 4) != "WAVE")
         return false;
 
+    bool hasFmt = false;
+    bool hasData = false;
     uint16_t format = 0;
     uint16_t bits = 0;
     std::vector<int16_t> pcm;
-    while (in && !in.eof()) {
-        in.read(id, 4);
-        if (in.gcount() != 4)
+
+    while (true) {
+        const auto pos = in.tellg();
+        if (pos < 0 || static_cast<uint64_t>(pos) + 8 > fileSize)
             break;
-        const auto size = readU32(in);
-        if (std::string(id, 4) == "fmt ") {
-            format = readU16(in);
-            wav.channels = readU16(in);
-            wav.sampleRate = readU32(in);
-            readU32(in);
-            readU16(in);
-            bits = readU16(in);
-            in.ignore(size > 16 ? size - 16 : 0);
-        } else if (std::string(id, 4) == "data") {
-            if (format != 1 || bits != 16 || wav.channels == 0)
+
+        in.read(id, 4);
+        uint32_t size = 0;
+        if (in.gcount() != 4 || !readU32(in, size))
+            return false;
+
+        const auto chunkDataPos = static_cast<uint64_t>(in.tellg());
+        if (chunkDataPos > fileSize || static_cast<uint64_t>(size) > fileSize - chunkDataPos)
+            return false;
+
+        const std::string chunkId(id, 4);
+        if (chunkId == "fmt ") {
+            if (size < 16)
                 return false;
-            pcm.resize(size / sizeof(int16_t));
-            in.read(reinterpret_cast<char*>(pcm.data()), static_cast<std::streamsize>(size));
+            uint32_t byteRate = 0;
+            uint16_t blockAlign = 0;
+            if (!readU16(in, format) || !readU16(in, wav.channels) || !readU32(in, wav.sampleRate)
+                || !readU32(in, byteRate) || !readU16(in, blockAlign) || !readU16(in, bits))
+                return false;
+            if (wav.channels == 0 || wav.sampleRate == 0)
+                return false;
+            if (size > 16) {
+                in.ignore(static_cast<std::streamsize>(size - 16));
+                if (in.gcount() != static_cast<std::streamsize>(size - 16))
+                    return false;
+            }
+            hasFmt = true;
+        } else if (chunkId == "data") {
+            if (!hasFmt || format != 1 || bits != 16 || wav.channels == 0 || wav.sampleRate == 0)
+                return false;
+            const auto frameBytes = static_cast<uint64_t>(wav.channels) * sizeof(int16_t);
+            if (size == 0 || (static_cast<uint64_t>(size) % frameBytes) != 0)
+                return false;
+            pcm.resize(static_cast<std::size_t>(size) / sizeof(int16_t));
+            const auto byteCount = static_cast<std::streamsize>(pcm.size() * sizeof(int16_t));
+            in.read(reinterpret_cast<char*>(pcm.data()), byteCount);
+            if (in.gcount() != byteCount)
+                return false;
+            hasData = true;
         } else {
-            in.ignore(size);
+            in.ignore(static_cast<std::streamsize>(size));
+            if (in.gcount() != static_cast<std::streamsize>(size))
+                return false;
         }
-        if (size % 2 == 1)
+
+        if ((size % 2 == 1) && (chunkDataPos + size < fileSize)) {
             in.ignore(1);
+            if (in.gcount() != 1)
+                return false;
+        }
     }
+
+    if (!hasFmt || !hasData || pcm.empty())
+        return false;
 
     wav.samples.resize(pcm.size());
     for (std::size_t i = 0; i < pcm.size(); ++i)
         wav.samples[i] = static_cast<float>(pcm[i]) / 32768.0f;
-    return !wav.samples.empty();
+    return true;
 }
 
 bool writeWav(const std::string& path, const WavData& wav)
 {
+    if (wav.channels == 0 || wav.sampleRate == 0)
+        return false;
+    const auto dataBytes64 = static_cast<uint64_t>(wav.samples.size()) * sizeof(int16_t);
+    if (dataBytes64 > std::numeric_limits<uint32_t>::max() - 36u)
+        return false;
+
     std::ofstream out(path, std::ios::binary);
     if (!out)
         return false;
 
-    const auto dataBytes = static_cast<uint32_t>(wav.samples.size() * sizeof(int16_t));
+    const auto dataBytes = static_cast<uint32_t>(dataBytes64);
     out.write("RIFF", 4);
-    writeU32(out, 36 + dataBytes);
+    writeU32(out, 36u + dataBytes);
     out.write("WAVEfmt ", 8);
     writeU32(out, 16);
     writeU16(out, 1);
     writeU16(out, wav.channels);
     writeU32(out, wav.sampleRate);
     writeU32(out, wav.sampleRate * wav.channels * 2);
-    writeU16(out, wav.channels * 2);
+    writeU16(out, static_cast<uint16_t>(wav.channels * 2));
     writeU16(out, 16);
     out.write("data", 4);
     writeU32(out, dataBytes);
 
     for (auto sample : wav.samples) {
-        const auto clamped = std::clamp(sample, -1.0f, 1.0f);
-        const auto pcm = static_cast<int16_t>(clamped * 32767.0f);
+        const auto clamped = std::isfinite(sample) ? std::clamp(sample, -1.0f, 1.0f) : 0.0f;
+        const auto pcm = static_cast<int16_t>(std::lround(clamped * 32767.0f));
         out.write(reinterpret_cast<const char*>(&pcm), sizeof(pcm));
     }
-    return true;
+
+    out.flush();
+    out.close();
+    return out.good();
 }
 }
 

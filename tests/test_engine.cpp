@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <vector>
 
 namespace {
@@ -13,7 +15,7 @@ std::vector<float> makeSine(float frequency, double seconds, float amplitude)
 {
     std::vector<float> signal(static_cast<std::size_t>(sampleRate * seconds));
     for (std::size_t i = 0; i < signal.size(); ++i)
-        signal[i] = amplitude * static_cast<float>(std::sin(2.0 * M_PI * frequency * static_cast<double>(i) / sampleRate));
+        signal[i] = amplitude * static_cast<float>(std::sin(2.0 * std::numbers::pi * frequency * static_cast<double>(i) / sampleRate));
     return signal;
 }
 
@@ -46,7 +48,7 @@ void testCorrectionAndClicks()
 
     // No clicks, including when correction first engages: sample-to-sample
     // delta bounded by ~3x the analytic slope of the corrected sine.
-    const auto maxSlope = 0.4f * 2.0f * static_cast<float>(M_PI) * 440.0f / static_cast<float>(sampleRate);
+    const auto maxSlope = 0.4f * 2.0f * static_cast<float>(std::numbers::pi) * 440.0f / static_cast<float>(sampleRate);
     auto maxDiff = 0.0f;
     for (std::size_t i = static_cast<std::size_t>(sampleRate * 0.02); i < output.size(); ++i)
         maxDiff = std::max(maxDiff, std::abs(output[i] - output[i - 1]));
@@ -87,8 +89,8 @@ float measureOutputPitchSpread(float vibratoAmount)
     double phase = 0.0;
     for (std::size_t i = 0; i < input.size(); ++i) {
         const auto t = static_cast<double>(i) / sampleRate;
-        const auto hz = carrierHz * std::exp2((vibratoDepthCents / 1200.0) * std::sin(2.0 * M_PI * vibratoHz * t));
-        phase += 2.0 * M_PI * hz / sampleRate;
+        const auto hz = carrierHz * std::exp2((vibratoDepthCents / 1200.0) * std::sin(2.0 * std::numbers::pi * vibratoHz * t));
+        phase += 2.0 * std::numbers::pi * hz / sampleRate;
         input[i] = 0.4f * static_cast<float>(std::sin(phase));
     }
 
@@ -211,6 +213,48 @@ void testRepeatedUnchangedParametersPreserveOutput()
     for (std::size_t i = 0; i < input.size(); ++i)
         FT_EXPECT_NEAR(outputA[i], outputB[i], 1.0e-9f);
 }
+void testUnpreparedAndNonFiniteInputs()
+{
+    // Unprepared engine must pass sanitized audio without crashing or hanging.
+    simplelivetune::engine::TuneEngine unprepared;
+    std::vector<float> badInput { 0.25f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -0.5f };
+    std::vector<float> badOutput(badInput.size(), 99.0f);
+    unprepared.process(badInput.data(), badOutput.data(), static_cast<int>(badInput.size()));
+    FT_EXPECT_NEAR(badOutput[0], 0.25f, 1.0e-6f);
+    FT_EXPECT_NEAR(badOutput[1], 0.0f, 1.0e-6f);
+    FT_EXPECT_NEAR(badOutput[2], 0.0f, 1.0e-6f);
+    FT_EXPECT_NEAR(badOutput[3], -0.5f, 1.0e-6f);
+
+    // Invalid sample rate falls back cleanly without NaN output.
+    simplelivetune::engine::TuneEngine invalidRate;
+    invalidRate.prepare(0.0, 64);
+    invalidRate.process(badInput.data(), badOutput.data(), static_cast<int>(badInput.size()));
+    for (float s : badOutput)
+        FT_EXPECT_TRUE(std::isfinite(s));
+
+    // A single NaN or Inf sample must not permanently disable correction.
+    auto input = makeSine(430.0f, 1.2, 0.4f);
+    input[static_cast<std::size_t>(sampleRate * 0.1)] = std::numeric_limits<float>::quiet_NaN();
+    input[static_cast<std::size_t>(sampleRate * 0.2)] = std::numeric_limits<float>::infinity();
+    std::vector<float> output(input.size());
+
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    simplelivetune::engine::TuneParameters params;
+    params.retuneTimeMs = 0.0f;
+    engine.setParameters(params);
+    engine.process(input.data(), output.data(), static_cast<int>(input.size()));
+
+    for (float s : output)
+        FT_EXPECT_TRUE(std::isfinite(s));
+
+    simplelivetune::dsp::PitchDetector detector;
+    detector.prepare(sampleRate);
+    const auto offset = static_cast<int>(sampleRate * 0.8);
+    const auto result = detector.detect(output.data() + offset, static_cast<int>(sampleRate * 0.08));
+    FT_EXPECT_TRUE(result.voiced);
+    FT_EXPECT_NEAR(centsBetween(result.f0Hz, 440.0f), 0.0f, 45.0f);
+}
 }
 
 int main()
@@ -221,4 +265,5 @@ int main()
     testTuneTolerance();
     testBlockSizeIndependence();
     testRepeatedUnchangedParametersPreserveOutput();
+    testUnpreparedAndNonFiniteInputs();
 }

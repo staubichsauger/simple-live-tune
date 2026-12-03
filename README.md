@@ -96,7 +96,7 @@ Raise Gate or Confidence Threshold until the unwanted correction stops.
 ## Technical information
 
 Read the [architecture and DSP notes](ARCHITECTURE.md) for implementation
-details. Building from source requires CMake 3.21+, Git, and a C++20 compiler.
+details. Building from source requires CMake 3.22+, Git, and a C++20 compiler.
 CMake downloads JUCE and the CLAP wrapper during setup.
 
 Configure and build a release on Linux with:

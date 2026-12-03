@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <vector>
 
 namespace {
@@ -15,7 +16,7 @@ std::vector<float> makeSine(float frequency, double seconds, float amplitude)
 {
     std::vector<float> signal(static_cast<std::size_t>(sampleRate * seconds));
     for (std::size_t i = 0; i < signal.size(); ++i)
-        signal[i] = amplitude * static_cast<float>(std::sin(2.0 * M_PI * frequency * static_cast<double>(i) / sampleRate));
+        signal[i] = amplitude * static_cast<float>(std::sin(2.0 * std::numbers::pi * frequency * static_cast<double>(i) / sampleRate));
     return signal;
 }
 }
@@ -53,7 +54,7 @@ int main()
 
     // Click detection: sample-to-sample delta bounded by ~3x the analytic
     // slope of the shifted sine.
-    const auto maxSlope = 0.5f * 2.0f * static_cast<float>(M_PI) * inputHz * 1.25f / static_cast<float>(sampleRate);
+    const auto maxSlope = 0.5f * 2.0f * static_cast<float>(std::numbers::pi) * inputHz * 1.25f / static_cast<float>(sampleRate);
     auto maxDiff = 0.0f;
     for (std::size_t i = static_cast<std::size_t>(sampleRate * 0.1); i < output.size(); ++i)
         maxDiff = std::max(maxDiff, std::abs(output[i] - output[i - 1]));

@@ -66,6 +66,7 @@ private:
     int previousMappedNote_ = -1;
     int unvoicedHops_ = 0;
     bool parametersInitialized_ = false;
+    bool prepared_ = false;
 };
 
 } // namespace simplelivetune::engine

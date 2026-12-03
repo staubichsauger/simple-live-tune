@@ -49,6 +49,9 @@ void Downsampler::reset()
 
 bool Downsampler::processSample(float input, float& output)
 {
+    if (history_.empty() || factor_ <= 0)
+        return false;
+
     history_[historyIndex_] = input;
 
     const auto emit = phase_ == 0;

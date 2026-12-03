@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.22)
 
 project(SimpleLiveTune VERSION 0.2.0 LANGUAGES C CXX)
 
@@ -82,6 +82,8 @@ if(SIMPLELIVETUNE_BUILD_PLUGIN)
         NEEDS_MIDI_INPUT FALSE
         NEEDS_MIDI_OUTPUT FALSE
         IS_MIDI_EFFECT FALSE
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "Simple Live Tune needs microphone access to tune live audio input."
         COPY_PLUGIN_AFTER_BUILD TRUE
     )
 
@@ -115,7 +117,6 @@ if(SIMPLELIVETUNE_BUILD_PLUGIN)
         FetchContent_Declare(clap_juce_extensions
             GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
             GIT_TAG c1a5ad025f95d01e03267857fa8276ebeed16500
-            GIT_SHALLOW TRUE
             GIT_SUBMODULES clap-libs/clap clap-libs/clap-helpers
             GIT_SUBMODULES_RECURSE TRUE
         )

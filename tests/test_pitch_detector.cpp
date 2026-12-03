@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <numbers>
 #include <vector>
 
 namespace {
@@ -17,8 +19,8 @@ void testIncrementalMatchesFullRecomputation()
     auto phase = 0.0;
     for (std::size_t i = 0; i < signal.size(); ++i) {
         const auto t = static_cast<double>(i) / sampleRate;
-        const auto frequency = 210.0 + 35.0 * std::sin(2.0 * M_PI * 0.7 * t);
-        phase += 2.0 * M_PI * frequency / sampleRate;
+        const auto frequency = 210.0 + 35.0 * std::sin(2.0 * std::numbers::pi * 0.7 * t);
+        phase += 2.0 * std::numbers::pi * frequency / sampleRate;
         signal[i] = 0.42f * static_cast<float>(std::sin(phase))
             + 0.08f * static_cast<float>(std::sin(2.0 * phase));
     }
@@ -54,7 +56,7 @@ void testIncrementalLongRunDrift()
     std::vector<float> signal(static_cast<std::size_t>(sampleRate * durationSeconds));
     for (std::size_t i = 0; i < signal.size(); ++i) {
         const auto t = static_cast<double>(i) / sampleRate;
-        signal[i] = 0.4f * static_cast<float>(std::sin(2.0 * M_PI * 233.0 * t));
+        signal[i] = 0.4f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 233.0 * t));
     }
 
     simplelivetune::dsp::PitchDetector incremental;
@@ -78,6 +80,34 @@ void testIncrementalLongRunDrift()
         }
     }
 }
+void testNonFiniteRecovery()
+{
+    constexpr auto sampleRate = 12000.0;
+    constexpr auto windowSize = 480;
+    constexpr auto advance = 16;
+
+    std::vector<float> signal(static_cast<std::size_t>(sampleRate * 0.5));
+    for (std::size_t i = 0; i < signal.size(); ++i)
+        signal[i] = 0.4f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 220.0 * static_cast<double>(i) / sampleRate));
+
+    signal[600] = std::numeric_limits<float>::quiet_NaN();
+    signal[1800] = std::numeric_limits<float>::infinity();
+
+    simplelivetune::dsp::PitchDetector detector;
+    detector.prepare(sampleRate, 70.0f, 1000.0f, windowSize);
+
+    auto recoveredFrames = 0;
+    for (std::size_t start = 0; start + windowSize <= signal.size(); start += advance) {
+        const auto result = detector.detectIncremental(
+            signal.data() + start, windowSize, start == 0 ? windowSize : advance);
+        if (start > 2400) {
+            FT_EXPECT_TRUE(result.voiced);
+            FT_EXPECT_NEAR(centsBetween(result.f0Hz, 220.0f), 0.0f, 5.0f);
+            ++recoveredFrames;
+        }
+    }
+    FT_EXPECT_TRUE(recoveredFrames > 100);
+}
 }
 
 int main()
@@ -89,7 +119,7 @@ int main()
     for (auto frequency : { 82.41f, 110.0f, 220.0f, 440.0f, 880.0f }) {
         std::vector<float> signal(static_cast<std::size_t>(sampleRate * 0.05));
         for (std::size_t i = 0; i < signal.size(); ++i)
-            signal[i] = std::sin(2.0 * M_PI * frequency * static_cast<double>(i) / sampleRate);
+            signal[i] = std::sin(2.0 * std::numbers::pi * frequency * static_cast<double>(i) / sampleRate);
 
         const auto result = detector.detect(signal.data(), static_cast<int>(signal.size()));
         FT_EXPECT_TRUE(result.voiced);
@@ -106,11 +136,12 @@ int main()
     // lets it through again.
     std::vector<float> quiet(static_cast<std::size_t>(sampleRate * 0.05));
     for (std::size_t i = 0; i < quiet.size(); ++i)
-        quiet[i] = 0.001f * std::sin(2.0 * M_PI * 220.0 * static_cast<double>(i) / sampleRate);
+        quiet[i] = 0.001f * std::sin(2.0 * std::numbers::pi * 220.0 * static_cast<double>(i) / sampleRate);
     FT_EXPECT_TRUE(!detector.detect(quiet.data(), static_cast<int>(quiet.size())).voiced);
     detector.setMinimumRmsLevel(0.0001f); // -80 dB
     FT_EXPECT_TRUE(detector.detect(quiet.data(), static_cast<int>(quiet.size())).voiced);
 
     testIncrementalMatchesFullRecomputation();
     testIncrementalLongRunDrift();
+    testNonFiniteRecovery();
 }

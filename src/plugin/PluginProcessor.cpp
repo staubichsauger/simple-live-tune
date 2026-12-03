@@ -114,6 +114,8 @@ void SimpleLiveTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer
     // The engine is mono: stereo input is summed to mid before correction and
     // the corrected signal is written to all output channels.
     const auto capacity = monoBuffer_.getNumSamples();
+    if (monoBuffer_.getNumChannels() <= 0 || capacity <= 0)
+        return;
     auto* mono = monoBuffer_.getWritePointer(0);
 
     for (int position = 0; position < numSamples;) {
