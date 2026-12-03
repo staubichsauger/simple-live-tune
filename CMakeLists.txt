@@ -30,6 +30,12 @@ add_library(simplelivetune_dsp
 target_include_directories(simplelivetune_dsp PUBLIC src)
 set_target_properties(simplelivetune_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+include(CheckIPOSupported)
+check_ipo_supported(RESULT SIMPLELIVETUNE_IPO_SUPPORTED)
+if(SIMPLELIVETUNE_IPO_SUPPORTED)
+    set_property(TARGET simplelivetune_dsp PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif()
+
 if(MSVC)
     target_compile_options(simplelivetune_dsp PRIVATE /W4)
 else()

@@ -5,9 +5,16 @@
 #include <JuceHeader.h>
 
 #include <atomic>
+#include <cstdint>
 
 class SimpleLiveTuneAudioProcessor : public juce::AudioProcessor {
 public:
+    struct MeterSnapshot {
+        float pitchHz = 0.0f;
+        float ratio = 1.0f;
+        int targetMidiNote = -1;
+    };
+
     SimpleLiveTuneAudioProcessor();
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
@@ -37,14 +44,13 @@ public:
 
     juce::AudioProcessorValueTreeState& parameters() { return apvts_; }
 
-    // Snapshots for the editor (updated on the audio thread).
-    [[nodiscard]] float lastPitchHz() const { return lastPitchHz_.load(std::memory_order_relaxed); }
-    [[nodiscard]] float currentRatio() const { return currentRatio_.load(std::memory_order_relaxed); }
-    [[nodiscard]] int lastTargetMidiNote() const { return targetNote_.load(std::memory_order_relaxed); }
+    // Coherent snapshot for the editor (updated on the audio thread).
+    [[nodiscard]] MeterSnapshot meterSnapshot() const;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     bool applyParametersToEngine();
+    void publishMeters(float pitchHz, float ratio, int targetNote);
     void publishNeutralMeters();
 
     juce::AudioProcessorValueTreeState apvts_;
@@ -64,6 +70,7 @@ private:
     std::atomic<float>* gateParam_ = nullptr;
     std::atomic<float>* bypassParam_ = nullptr;
 
+    std::atomic<std::uint32_t> meterSeq_ { 0 };
     std::atomic<float> lastPitchHz_ { 0.0f };
     std::atomic<float> currentRatio_ { 1.0f };
     std::atomic<int> targetNote_ { -1 };

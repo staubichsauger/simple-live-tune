@@ -29,8 +29,10 @@ public:
     {
         assert(!buffer_.empty());
         buffer_[writeIndex_] = sample;
-        writeIndex_ = (writeIndex_ + 1) % buffer_.size();
-        ++written_;
+        if (++writeIndex_ == buffer_.size())
+            writeIndex_ = 0;
+        if (written_ < buffer_.size())
+            ++written_;
     }
 
     float getRecent(std::size_t age) const
@@ -45,8 +47,14 @@ public:
     void copyLatest(float* dest, std::size_t count) const
     {
         assert(count <= buffer_.size());
-        for (std::size_t i = 0; i < count; ++i)
-            dest[count - 1 - i] = getRecent(i);
+        if (count == 0)
+            return;
+        const auto size = buffer_.size();
+        const auto start = (writeIndex_ + size - count) % size;
+        const auto firstChunk = std::min(count, size - start);
+        std::copy_n(buffer_.data() + start, firstChunk, dest);
+        if (firstChunk < count)
+            std::copy_n(buffer_.data(), count - firstChunk, dest + firstChunk);
     }
 
     [[nodiscard]] std::size_t capacity() const { return buffer_.size(); }

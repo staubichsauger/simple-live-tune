@@ -1,6 +1,7 @@
 #include "dsp/PitchShifter.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numbers>
 
@@ -9,7 +10,10 @@ namespace simplelivetune::dsp {
 void PitchShifter::prepare(double sampleRate)
 {
     sampleRate_ = sampleRate;
-    buffer_.assign(static_cast<std::size_t>(std::max(8192, static_cast<int>(sampleRate_ * 0.12))), 0.0f);
+    const auto minSize = static_cast<std::size_t>(std::max(8192, static_cast<int>(sampleRate_ * 0.12)));
+    const auto pow2Size = std::bit_ceil(minSize);
+    buffer_.assign(pow2Size, 0.0f);
+    bufferMask_ = static_cast<int>(pow2Size - 1);
     maxDelaySamples_ = static_cast<float>(buffer_.size() - 4);
     maxFadeSamples_ = std::max(16, static_cast<int>(sampleRate_ * 0.003));
     reset();
@@ -52,13 +56,10 @@ float PitchShifter::readInterpolated(float delaySamples) const
     // base + 2 <= writeIndex_.
     const auto intDelay = static_cast<int>(std::ceil(delaySamples));
     const auto frac = static_cast<float>(intDelay) - delaySamples;
-    const auto size = static_cast<int>(buffer_.size());
-    auto base = writeIndex_ - intDelay;
-    if (base < 0)
-        base += size;
+    const auto base = (writeIndex_ - intDelay) & bufferMask_;
 
     const auto at = [&](int offset) {
-        return buffer_[static_cast<std::size_t>((base + offset + size) % size)];
+        return buffer_[static_cast<std::size_t>((base + offset) & bufferMask_)];
     };
 
     const auto y0 = at(-1);
@@ -82,6 +83,13 @@ void PitchShifter::startCrossfade(float jumpAmount)
     fadeRemaining_ = fadeLength_;
     fadeDelay_ = delay_;
     delay_ = std::clamp(delay_ + jumpAmount, kMinDelaySamples, maxDelaySamples_);
+
+    // Recursive cosine oscillator for raised-cosine fade weights (1 cos per fade).
+    const auto step = std::numbers::pi_v<float> / static_cast<float>(fadeLength_);
+    const auto cosStep = std::cos(step);
+    fadeCosCurr_ = 1.0f;
+    fadeCosPrev_ = cosStep; // cos(-step) == cos(step)
+    fadeCosCoeff_ = 2.0f * cosStep;
 }
 
 float PitchShifter::processSample(float input)
@@ -122,13 +130,15 @@ float PitchShifter::processSample(float input)
 
     auto out = readInterpolated(delay_);
     if (fadeRemaining_ > 0) {
-        const auto progress = 1.0f - static_cast<float>(fadeRemaining_) / static_cast<float>(fadeLength_);
-        const auto newWeight = 0.5f - 0.5f * std::cos(std::numbers::pi_v<float> * progress);
+        const auto newWeight = std::clamp(0.5f - 0.5f * fadeCosCurr_, 0.0f, 1.0f);
+        const auto nextCos = fadeCosCoeff_ * fadeCosCurr_ - fadeCosPrev_;
+        fadeCosPrev_ = fadeCosCurr_;
+        fadeCosCurr_ = nextCos;
         out = newWeight * out + (1.0f - newWeight) * readInterpolated(fadeDelay_);
         --fadeRemaining_;
     }
 
-    writeIndex_ = (writeIndex_ + 1) % static_cast<int>(buffer_.size());
+    writeIndex_ = (writeIndex_ + 1) & bufferMask_;
     return out;
 }
 

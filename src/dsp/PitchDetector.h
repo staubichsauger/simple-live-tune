@@ -37,9 +37,11 @@ private:
     [[nodiscard]] PitchResult detectImpl(
         const float* samples, int numSamples, int advancedSamples, bool allowIncremental);
     [[nodiscard]] PitchResult pickResult(int minTau, int maxTau);
-    void recomputeCorrelations(const float* samples, int numSamples, int maxTau);
-    void updateCorrelations(const float* samples, int numSamples, int maxTau, int advancedSamples);
-    void storeWindow(const float* samples, int numSamples);
+    void computeDivisors(const float* samples, int numSamples, int maxTau, double energy);
+    void recomputeCorrelations(const float* samples, int numSamples, int minTau, int maxTau);
+    void updateCorrelations(const float* samples, int numSamples, int minTau, int maxTau, int advancedSamples);
+    void computeNsdf(int minTau, int maxTau);
+    void storeWindow(const float* samples, int numSamples, int minTau, int maxTau);
 
     double sampleRate_ = 12000.0;
     float minFrequencyHz_ = 70.0f;
@@ -53,6 +55,9 @@ private:
     std::vector<double> divisor_;
     std::vector<float> previousWindow_;
     int cachedWindowSize_ = 0;
+    int cachedMinTau_ = 0;
+    int cachedMaxTau_ = 0;
+    int refreshTau_ = 0;
     bool correlationCacheValid_ = false;
 };
 

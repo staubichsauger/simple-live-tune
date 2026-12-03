@@ -11,7 +11,7 @@
 // corrected output's deviation.
 class NoteMeterComponent : public juce::Component {
 public:
-    NoteMeterComponent() = default;
+    NoteMeterComponent();
 
     void update(float inputHz, float correctedHz, int targetMidiNote);
 
@@ -39,18 +39,25 @@ public:
     // Called from the editor timer; hz <= 0 marks an unvoiced gap.
     void push(float inputHz, float correctedHz);
 
+    void resized() override;
     void paint(juce::Graphics& g) override;
 
 private:
     struct TracePoint {
-        float inputHz = 0.0f;
-        float correctedHz = 0.0f;
+        // Normalized log-frequency in [0, 1], or < 0 when unvoiced.
+        float inputNorm = -1.0f;
+        float correctedNorm = -1.0f;
     };
 
-    [[nodiscard]] float yForHz(float hz, juce::Rectangle<float> bounds) const;
+    [[nodiscard]] static float normalizeHz(float hz);
+    void rebuildGridCache();
 
     std::vector<TracePoint> history_;
     std::size_t writeIndex_ = 0;
+    std::size_t activePoints_ = 0;
+    juce::Image gridCache_;
+    juce::Path inputPath_;
+    juce::Path correctedPath_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PitchTraceComponent)
 };

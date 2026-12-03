@@ -18,6 +18,9 @@ void RatioSmoother::reset(float ratio)
         ratio = 1.0f;
     currentRatio_ = std::clamp(ratio, 0.01f, 100.0f);
     currentCents_ = 1200.0f * std::log2(currentRatio_);
+    lastTargetRatio_ = currentRatio_;
+    lastCorrectionAmount_ = correctionAmount_;
+    cachedTargetCents_ = correctionAmount_ * currentCents_;
     transitionActive_ = false;
 }
 
@@ -60,7 +63,22 @@ float RatioSmoother::process(float targetRatio, int numSamples)
     if (!std::isfinite(targetRatio))
         targetRatio = 1.0f;
     targetRatio = std::clamp(targetRatio, 0.01f, 100.0f);
-    const auto targetCents = correctionAmount_ * 1200.0f * std::log2(targetRatio);
+
+    if (targetRatio != lastTargetRatio_ || correctionAmount_ != lastCorrectionAmount_) {
+        lastTargetRatio_ = targetRatio;
+        lastCorrectionAmount_ = correctionAmount_;
+        cachedTargetCents_ = correctionAmount_ * 1200.0f * std::log2(targetRatio);
+    }
+    const auto targetCents = cachedTargetCents_;
+
+    if (std::abs(targetCents - currentCents_) < 1.0e-4f) {
+        transitionActive_ = false;
+        if (currentCents_ != targetCents) {
+            currentCents_ = targetCents;
+            currentRatio_ = std::exp2(currentCents_ / 1200.0f);
+        }
+        return currentRatio_;
+    }
 
     auto alpha = transitionActive_ ? transitionAlpha_ : alphaPerSample_;
     if (alpha >= 1.0f) {
@@ -74,7 +92,7 @@ float RatioSmoother::process(float targetRatio, int numSamples)
     if (transitionActive_ && std::abs(targetCents - currentCents_) < kConvergedCents)
         transitionActive_ = false;
 
-    currentRatio_ = std::pow(2.0f, currentCents_ / 1200.0f);
+    currentRatio_ = std::exp2(currentCents_ / 1200.0f);
     return currentRatio_;
 }
 

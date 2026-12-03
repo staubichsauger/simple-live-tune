@@ -19,7 +19,7 @@ float midiFromHz(float hz)
 
 juce::String describePitch(float hz)
 {
-    if (hz <= 0.0f)
+    if (!std::isfinite(hz) || hz <= 0.0f)
         return "listening...";
 
     const auto midi = midiFromHz(hz);
@@ -71,9 +71,14 @@ void ParameterSliderLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int 
     }
 }
 
+NoteMeterComponent::NoteMeterComponent()
+{
+    setOpaque(true);
+}
+
 void NoteMeterComponent::update(float inputHz, float correctedHz, int targetMidiNote)
 {
-    if (targetMidiNote < 0 || inputHz <= 0.0f) {
+    if (targetMidiNote < 0 || !std::isfinite(inputHz) || inputHz <= 0.0f) {
         if (active_) {
             active_ = false;
             repaint();
@@ -82,7 +87,7 @@ void NoteMeterComponent::update(float inputHz, float correctedHz, int targetMidi
     }
 
     const auto rawInputCents = (midiFromHz(inputHz) - static_cast<float>(targetMidiNote)) * 100.0f;
-    const auto rawCorrectedCents = correctedHz > 0.0f
+    const auto rawCorrectedCents = (std::isfinite(correctedHz) && correctedHz > 0.0f)
         ? (midiFromHz(correctedHz) - static_cast<float>(targetMidiNote)) * 100.0f
         : rawInputCents;
 
@@ -102,6 +107,7 @@ void NoteMeterComponent::update(float inputHz, float correctedHz, int targetMidi
 
 void NoteMeterComponent::paint(juce::Graphics& g)
 {
+    g.fillAll(juce::Colour(0xff1d1f27));
     const auto bounds = getLocalBounds().toFloat();
     g.setColour(juce::Colour(0xff14161c));
     g.fillRoundedRectangle(bounds, 6.0f);
@@ -163,25 +169,59 @@ void NoteMeterComponent::paint(juce::Graphics& g)
 PitchTraceComponent::PitchTraceComponent()
 {
     history_.resize(static_cast<std::size_t>(kTraceSeconds * kTraceRateHz));
+    inputPath_.preallocateSpace(static_cast<int>(history_.size()) * 3);
+    correctedPath_.preallocateSpace(static_cast<int>(history_.size()) * 3);
+    setOpaque(true);
     setInterceptsMouseClicks(false, false);
+}
+
+float PitchTraceComponent::normalizeHz(float hz)
+{
+    if (!std::isfinite(hz) || hz <= 0.0f)
+        return -1.0f;
+    static const float kLogMin = std::log2(kMinTraceHz);
+    static const float kInvLogSpan = 1.0f / (std::log2(kMaxTraceHz) - kLogMin);
+    const auto norm = (std::log2(hz) - kLogMin) * kInvLogSpan;
+    return juce::jlimit(0.0f, 1.0f, norm);
 }
 
 void PitchTraceComponent::push(float inputHz, float correctedHz)
 {
-    history_[writeIndex_] = { inputHz, correctedHz };
+    const auto& evicted = history_[writeIndex_];
+    const auto wasActive = evicted.inputNorm >= 0.0f || evicted.correctedNorm >= 0.0f;
+    if (wasActive && activePoints_ > 0)
+        --activePoints_;
+
+    const TracePoint next { normalizeHz(inputHz), normalizeHz(correctedHz) };
+    const auto isActive = next.inputNorm >= 0.0f || next.correctedNorm >= 0.0f;
+    if (isActive)
+        ++activePoints_;
+
+    history_[writeIndex_] = next;
     writeIndex_ = (writeIndex_ + 1) % history_.size();
-    repaint();
+
+    if (wasActive || activePoints_ > 0)
+        repaint();
 }
 
-float PitchTraceComponent::yForHz(float hz, juce::Rectangle<float> bounds) const
+void PitchTraceComponent::resized()
 {
-    const auto norm = (std::log2(hz) - std::log2(kMinTraceHz))
-        / (std::log2(kMaxTraceHz) - std::log2(kMinTraceHz));
-    return bounds.getBottom() - juce::jlimit(0.0f, 1.0f, norm) * bounds.getHeight();
+    rebuildGridCache();
 }
 
-void PitchTraceComponent::paint(juce::Graphics& g)
+void PitchTraceComponent::rebuildGridCache()
 {
+    const auto width = getWidth();
+    const auto height = getHeight();
+    if (width <= 0 || height <= 0) {
+        gridCache_ = {};
+        return;
+    }
+
+    gridCache_ = juce::Image(juce::Image::ARGB, width, height, true);
+    juce::Graphics g(gridCache_);
+    g.fillAll(juce::Colour(0xff1d1f27));
+
     const auto bounds = getLocalBounds().toFloat();
     g.setColour(juce::Colour(0xff14161c));
     g.fillRoundedRectangle(bounds, 6.0f);
@@ -190,31 +230,48 @@ void PitchTraceComponent::paint(juce::Graphics& g)
     g.setFont(juce::FontOptions(11.0f));
     for (int octave = 2; octave <= 6; ++octave) {
         const auto hz = kMinTraceHz * std::pow(2.0f, static_cast<float>(octave - 2));
-        const auto y = yForHz(hz, bounds);
+        const auto norm = normalizeHz(hz);
+        const auto y = bounds.getBottom() - norm * bounds.getHeight();
         g.setColour(juce::Colour(0xff2a2d38));
         g.drawHorizontalLine(static_cast<int>(y), bounds.getX() + 2.0f, bounds.getRight() - 2.0f);
         g.setColour(juce::Colour(0xff565b6b));
         g.drawText("C" + juce::String(octave), static_cast<int>(bounds.getX()) + 4,
             static_cast<int>(y) - 13, 30, 12, juce::Justification::left);
     }
+}
 
-    // Oldest-to-newest across the width; gaps where unvoiced.
+void PitchTraceComponent::paint(juce::Graphics& g)
+{
+    if (gridCache_.isValid())
+        g.drawImageAt(gridCache_, 0, 0);
+    else {
+        g.fillAll(juce::Colour(0xff1d1f27));
+        g.setColour(juce::Colour(0xff14161c));
+        g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.0f);
+    }
+
+    if (activePoints_ == 0)
+        return;
+
+    const auto bounds = getLocalBounds().toFloat();
     const auto count = history_.size();
     const auto xStep = (bounds.getWidth() - 8.0f) / static_cast<float>(count - 1);
     const auto xStart = bounds.getX() + 4.0f;
+    const auto bottom = bounds.getBottom();
+    const auto height = bounds.getHeight();
 
-    const auto drawTrace = [&](juce::Colour colour, auto getHz) {
-        juce::Path path;
+    const auto drawTrace = [&](juce::Path& path, juce::Colour colour, auto getNorm) {
+        path.clear();
         auto pathActive = false;
         for (std::size_t i = 0; i < count; ++i) {
             const auto& point = history_[(writeIndex_ + i) % count];
-            const auto hz = getHz(point);
-            if (hz <= 0.0f) {
+            const auto norm = getNorm(point);
+            if (norm < 0.0f) {
                 pathActive = false;
                 continue;
             }
             const auto x = xStart + static_cast<float>(i) * xStep;
-            const auto y = yForHz(hz, bounds);
+            const auto y = bottom - norm * height;
             if (pathActive)
                 path.lineTo(x, y);
             else
@@ -225,8 +282,8 @@ void PitchTraceComponent::paint(juce::Graphics& g)
         g.strokePath(path, juce::PathStrokeType(1.6f));
     };
 
-    drawTrace(juce::Colour(0xff8a8fa0), [](const TracePoint& p) { return p.inputHz; });
-    drawTrace(juce::Colours::lightgreen, [](const TracePoint& p) { return p.correctedHz; });
+    drawTrace(inputPath_, juce::Colour(0xff8a8fa0), [](const TracePoint& p) { return p.inputNorm; });
+    drawTrace(correctedPath_, juce::Colours::lightgreen, [](const TracePoint& p) { return p.correctedNorm; });
 }
 
 SimpleLiveTuneAudioProcessorEditor::SimpleLiveTuneAudioProcessorEditor(SimpleLiveTuneAudioProcessor& owner)
@@ -326,6 +383,7 @@ SimpleLiveTuneAudioProcessorEditor::SimpleLiveTuneAudioProcessorEditor(SimpleLiv
 
 SimpleLiveTuneAudioProcessorEditor::~SimpleLiveTuneAudioProcessorEditor()
 {
+    stopTimer();
     for (auto* slider : { &retuneSlider_, &transitionSlider_, &amountSlider_, &vibratoSlider_,
              &toleranceSlider_, &confidenceSlider_, &gateSlider_ })
         slider->setLookAndFeel(nullptr);
@@ -432,8 +490,9 @@ void SimpleLiveTuneAudioProcessorEditor::resized()
 
 void SimpleLiveTuneAudioProcessorEditor::timerCallback()
 {
-    const auto pitchHz = processor_.lastPitchHz();
-    const auto ratio = processor_.currentRatio();
+    const auto snapshot = processor_.meterSnapshot();
+    const auto pitchHz = std::isfinite(snapshot.pitchHz) ? snapshot.pitchHz : 0.0f;
+    const auto ratio = (std::isfinite(snapshot.ratio) && snapshot.ratio > 0.0f) ? snapshot.ratio : 1.0f;
     auto text = describePitch(pitchHz);
     if (pitchHz > 0.0f && std::abs(ratio - 1.0f) > 0.0005f) {
         const auto correctionCents = static_cast<int>(std::lround(1200.0f * std::log2(ratio)));
@@ -444,7 +503,7 @@ void SimpleLiveTuneAudioProcessorEditor::timerCallback()
     const auto correctedHz = pitchHz > 0.0f ? pitchHz * ratio : 0.0f;
     trace_.push(pitchHz, correctedHz);
 
-    const auto targetNote = processor_.lastTargetMidiNote();
+    const auto targetNote = snapshot.targetMidiNote;
     noteMeter_.update(pitchHz, correctedHz, targetNote);
     if (targetNote != shownTargetNote_) {
         keyboardState_.allNotesOff(1);

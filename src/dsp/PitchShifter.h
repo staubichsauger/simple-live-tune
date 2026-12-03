@@ -32,6 +32,7 @@ private:
 
     double sampleRate_ = 48000.0;
     std::vector<float> buffer_;
+    int bufferMask_ = 0;
     int writeIndex_ = 0;
     float ratio_ = 1.0f;
     float periodSamples_ = 218.0f;
@@ -41,6 +42,9 @@ private:
     int fadeLength_ = 0;
     int fadeRemaining_ = 0;
     int maxFadeSamples_ = 144;
+    float fadeCosCurr_ = 1.0f;
+    float fadeCosPrev_ = 1.0f;
+    float fadeCosCoeff_ = 2.0f;
 };
 
 } // namespace simplelivetune::dsp

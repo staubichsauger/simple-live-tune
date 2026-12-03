@@ -30,6 +30,9 @@ private:
     float correctionAmount_ = 1.0f;
     float currentCents_ = 0.0f;
     float currentRatio_ = 1.0f;
+    float lastTargetRatio_ = 1.0f;
+    float lastCorrectionAmount_ = 1.0f;
+    float cachedTargetCents_ = 0.0f;
     float alphaPerSample_ = 1.0f;
     float transitionAlpha_ = 1.0f;
     bool transitionActive_ = false;

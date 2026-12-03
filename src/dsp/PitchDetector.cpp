@@ -28,6 +28,9 @@ void PitchDetector::reset()
     previousF0Hz_ = 0.0f;
     unvoicedStreak_ = 0;
     cachedWindowSize_ = 0;
+    cachedMinTau_ = 0;
+    cachedMaxTau_ = 0;
+    refreshTau_ = 0;
     correlationCacheValid_ = false;
 }
 
@@ -73,21 +76,41 @@ PitchResult PitchDetector::detectImpl(
     }
     const auto rms = std::sqrt(energy / static_cast<double>(numSamples));
 
+    const auto computeMinTau = minTau - 1;
     const auto computeMaxTau = maxTau + 1;
-    const auto canUpdate = allowIncremental
+    const auto cacheMatches = allowIncremental
         && correlationCacheValid_
         && cachedWindowSize_ == numSamples
-        && advancedSamples > 0
-        && advancedSamples < numSamples
+        && cachedMinTau_ == computeMinTau
+        && cachedMaxTau_ == computeMaxTau
         && numSamples <= static_cast<int>(previousWindow_.size());
-    if (canUpdate) {
-        updateCorrelations(samples, numSamples, computeMaxTau, advancedSamples);
-        if (!std::isfinite(divisor_[0]) || !std::isfinite(acf_[0]))
-            recomputeCorrelations(samples, numSamples, computeMaxTau);
-    } else {
-        recomputeCorrelations(samples, numSamples, computeMaxTau);
+
+    if (cacheMatches && advancedSamples == 0) {
+        if (rms < static_cast<double>(minimumRms_))
+            return unvoiced();
+        return pickResult(minTau, maxTau);
     }
-    storeWindow(samples, numSamples);
+
+    computeDivisors(samples, numSamples, computeMaxTau, energy);
+
+    if (cacheMatches && advancedSamples > 0 && advancedSamples < numSamples) {
+        updateCorrelations(samples, numSamples, computeMinTau, computeMaxTau, advancedSamples);
+        // Round-robin refresh 1 lag per hop to bound long-run FP drift.
+        if (refreshTau_ < computeMinTau || refreshTau_ > computeMaxTau)
+            refreshTau_ = computeMinTau;
+        auto freshAcf = 0.0;
+        const auto pairCount = numSamples - refreshTau_;
+        for (int i = 0; i < pairCount; ++i)
+            freshAcf += static_cast<double>(samples[i]) * static_cast<double>(samples[i + refreshTau_]);
+        acf_[static_cast<std::size_t>(refreshTau_)] = freshAcf;
+        ++refreshTau_;
+    } else {
+        recomputeCorrelations(samples, numSamples, computeMinTau, computeMaxTau);
+        refreshTau_ = computeMinTau;
+    }
+
+    computeNsdf(computeMinTau, computeMaxTau);
+    storeWindow(samples, numSamples, computeMinTau, computeMaxTau);
 
     if (rms < static_cast<double>(minimumRms_))
         return unvoiced();
@@ -95,66 +118,65 @@ PitchResult PitchDetector::detectImpl(
     return pickResult(minTau, maxTau);
 }
 
-void PitchDetector::recomputeCorrelations(const float* samples, int numSamples, int maxTau)
+void PitchDetector::computeDivisors(const float* samples, int numSamples, int maxTau, double energy)
 {
-    for (int tau = 0; tau <= maxTau; ++tau) {
+    // Exact O(1)-per-lag MPM divisor recurrence:
+    //   m(0) = 2 * sum(x^2)
+    //   m(tau) = m(tau - 1) - x[N - tau]^2 - x[tau - 1]^2
+    auto running = 2.0 * energy;
+    divisor_[0] = running;
+    for (int tau = 1; tau <= maxTau; ++tau) {
+        const auto tail = static_cast<double>(samples[numSamples - tau]);
+        const auto head = static_cast<double>(samples[tau - 1]);
+        running -= tail * tail + head * head;
+        divisor_[static_cast<std::size_t>(tau)] = running > 0.0 ? running : 0.0;
+    }
+}
+
+void PitchDetector::recomputeCorrelations(const float* samples, int numSamples, int minTau, int maxTau)
+{
+    for (int tau = minTau; tau <= maxTau; ++tau) {
         auto acf = 0.0;
-        auto divisor = 0.0;
-        for (int i = 0; i < numSamples - tau; ++i) {
-            const auto a = static_cast<double>(samples[i]);
-            const auto b = static_cast<double>(samples[i + tau]);
-            acf += a * b;
-            divisor += a * a + b * b;
-        }
+        const auto pairCount = numSamples - tau;
+        for (int i = 0; i < pairCount; ++i)
+            acf += static_cast<double>(samples[i]) * static_cast<double>(samples[i + tau]);
         acf_[static_cast<std::size_t>(tau)] = acf;
-        divisor_[static_cast<std::size_t>(tau)] = divisor;
-        nsdf_[static_cast<std::size_t>(tau)] = divisor > 0.0
+    }
+}
+
+void PitchDetector::updateCorrelations(
+    const float* samples, int numSamples, int minTau, int maxTau, int advancedSamples)
+{
+    for (int tau = minTau; tau <= maxTau; ++tau) {
+        const auto pairCount = numSamples - tau;
+        if (advancedSamples >= pairCount) {
+            auto acf = 0.0;
+            for (int i = 0; i < pairCount; ++i)
+                acf += static_cast<double>(samples[i]) * static_cast<double>(samples[i + tau]);
+            acf_[static_cast<std::size_t>(tau)] = acf;
+        } else {
+            auto& acf = acf_[static_cast<std::size_t>(tau)];
+            for (int i = 0; i < advancedSamples; ++i)
+                acf -= static_cast<double>(previousWindow_[static_cast<std::size_t>(i)])
+                    * static_cast<double>(previousWindow_[static_cast<std::size_t>(i + tau)]);
+            for (int i = pairCount - advancedSamples; i < pairCount; ++i)
+                acf += static_cast<double>(samples[i]) * static_cast<double>(samples[i + tau]);
+        }
+    }
+}
+
+void PitchDetector::computeNsdf(int minTau, int maxTau)
+{
+    for (int tau = minTau; tau <= maxTau; ++tau) {
+        const auto divisor = divisor_[static_cast<std::size_t>(tau)];
+        const auto acf = acf_[static_cast<std::size_t>(tau)];
+        nsdf_[static_cast<std::size_t>(tau)] = (divisor > 0.0 && std::isfinite(acf))
             ? static_cast<float>((2.0 * acf) / divisor)
             : 0.0f;
     }
 }
 
-void PitchDetector::updateCorrelations(
-    const float* samples, int numSamples, int maxTau, int advancedSamples)
-{
-    for (int tau = 0; tau <= maxTau; ++tau) {
-        const auto pairCount = numSamples - tau;
-        if (advancedSamples >= pairCount) {
-            auto acf = 0.0;
-            auto divisor = 0.0;
-            for (int i = 0; i < pairCount; ++i) {
-                const auto a = static_cast<double>(samples[i]);
-                const auto b = static_cast<double>(samples[i + tau]);
-                acf += a * b;
-                divisor += a * a + b * b;
-            }
-            acf_[static_cast<std::size_t>(tau)] = acf;
-            divisor_[static_cast<std::size_t>(tau)] = divisor;
-        } else {
-            auto& acf = acf_[static_cast<std::size_t>(tau)];
-            auto& divisor = divisor_[static_cast<std::size_t>(tau)];
-            for (int i = 0; i < advancedSamples; ++i) {
-                const auto a = static_cast<double>(previousWindow_[static_cast<std::size_t>(i)]);
-                const auto b = static_cast<double>(previousWindow_[static_cast<std::size_t>(i + tau)]);
-                acf -= a * b;
-                divisor -= a * a + b * b;
-            }
-            for (int i = pairCount - advancedSamples; i < pairCount; ++i) {
-                const auto a = static_cast<double>(samples[i]);
-                const auto b = static_cast<double>(samples[i + tau]);
-                acf += a * b;
-                divisor += a * a + b * b;
-            }
-        }
-
-        const auto divisor = divisor_[static_cast<std::size_t>(tau)];
-        nsdf_[static_cast<std::size_t>(tau)] = divisor > 0.0
-            ? static_cast<float>((2.0 * acf_[static_cast<std::size_t>(tau)]) / divisor)
-            : 0.0f;
-    }
-}
-
-void PitchDetector::storeWindow(const float* samples, int numSamples)
+void PitchDetector::storeWindow(const float* samples, int numSamples, int minTau, int maxTau)
 {
     if (numSamples > static_cast<int>(previousWindow_.size())) {
         cachedWindowSize_ = 0;
@@ -163,6 +185,8 @@ void PitchDetector::storeWindow(const float* samples, int numSamples)
     }
     std::copy_n(samples, numSamples, previousWindow_.data());
     cachedWindowSize_ = numSamples;
+    cachedMinTau_ = minTau;
+    cachedMaxTau_ = maxTau;
     correlationCacheValid_ = true;
 }
 

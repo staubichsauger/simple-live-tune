@@ -29,14 +29,17 @@ void Downsampler::prepare(double inputSampleRate, double outputSampleRate)
             const auto t = static_cast<double>(n) / static_cast<double>(numTaps - 1);
             const auto window = 0.42 - 0.5 * std::cos(2.0 * pi * t) + 0.08 * std::cos(4.0 * pi * t);
             const auto h = 2.0 * fc * sinc * window;
-            taps_[static_cast<std::size_t>(n)] = static_cast<float>(h);
+            taps_[static_cast<std::size_t>(numTaps - 1 - n)] = static_cast<float>(h);
             sum += h;
         }
         for (auto& tap : taps_)
             tap = static_cast<float>(tap / sum); // unity DC gain
     }
 
-    history_.assign(taps_.size(), 0.0f);
+    // Mirrored history buffer (2 * numTaps) keeps the most recent numTaps
+    // samples contiguous in oldest-to-newest order for vectorizable FIR dot
+    // products without per-tap wrapping branches.
+    history_.assign(taps_.size() * 2, 0.0f);
     reset();
 }
 
@@ -49,25 +52,27 @@ void Downsampler::reset()
 
 bool Downsampler::processSample(float input, float& output)
 {
-    if (history_.empty() || factor_ <= 0)
+    const auto numTaps = taps_.size();
+    if (numTaps == 0 || factor_ <= 0)
         return false;
 
     history_[historyIndex_] = input;
+    history_[historyIndex_ + numTaps] = input;
 
     const auto emit = phase_ == 0;
     if (emit) {
         auto acc = 0.0f;
-        auto index = historyIndex_;
-        const auto size = history_.size();
-        for (std::size_t k = 0; k < taps_.size(); ++k) {
-            acc += taps_[k] * history_[index];
-            index = index == 0 ? size - 1 : index - 1;
-        }
+        const auto* hist = history_.data() + historyIndex_ + 1;
+        const auto* taps = taps_.data();
+        for (std::size_t k = 0; k < numTaps; ++k)
+            acc += taps[k] * hist[k];
         output = acc;
     }
 
-    historyIndex_ = (historyIndex_ + 1) % history_.size();
-    phase_ = (phase_ + 1) % factor_;
+    if (++historyIndex_ == numTaps)
+        historyIndex_ = 0;
+    if (++phase_ == factor_)
+        phase_ = 0;
     return emit;
 }
 
