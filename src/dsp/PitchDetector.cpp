@@ -223,16 +223,23 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
     auto bestF0Hz = 0.0f;
     for (int tau = minTau; tau <= maxTau; ++tau) {
         const auto value = nsdf_[static_cast<std::size_t>(tau)];
-        if (!isLocalPeak(tau) || value < 0.93f * globalPeak || value < confidenceThreshold_)
+        if (!isLocalPeak(tau) || value < 0.93f * globalPeak)
             continue;
 
         auto refinedTau = static_cast<float>(tau);
+        auto refinedValue = value;
         const auto ym1 = nsdf_[static_cast<std::size_t>(tau - 1)];
         const auto y0 = value;
         const auto yp1 = nsdf_[static_cast<std::size_t>(tau + 1)];
         const auto denom = ym1 - 2.0f * y0 + yp1;
-        if (std::abs(denom) > 1.0e-6f)
-            refinedTau += 0.5f * (ym1 - yp1) / denom;
+        if (std::abs(denom) > 1.0e-6f) {
+            const auto delta = 0.5f * (ym1 - yp1) / denom;
+            refinedTau += delta;
+            refinedValue = y0 - 0.25f * (ym1 - yp1) * delta;
+        }
+
+        if (!std::isfinite(refinedValue) || refinedValue < confidenceThreshold_)
+            continue;
 
         if (!std::isfinite(refinedTau) || refinedTau < 1.0f)
             continue;
@@ -244,7 +251,7 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
             continue;
 
         bestTau = tau;
-        bestValue = value;
+        bestValue = refinedValue;
         bestF0Hz = f0Hz;
         break;
     }
