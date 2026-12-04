@@ -138,20 +138,21 @@ void testTopRangeBoundaryPeak()
     FT_EXPECT_TRUE(harmonicResult.voiced);
     FT_EXPECT_NEAR(centsBetween(harmonicResult.f0Hz, 490.0f), 0.0f, 15.0f);
 
-    // A 900 Hz tone with harmonics has non-integer lag (~13.33 at 12 kHz);
-    // interpolated peak confidence must pass 0.95 instead of picking the 300 Hz subharmonic.
+    // A 960 Hz tone with strong harmonics has non-integer lag (12.5 at 12 kHz):
+    // its sampled peak (~0.897) is below both the 0.93 relative cutoff and 0.95
+    // confidence gate, while its interpolated peak (~0.973) clears both.
     std::vector<float> highHarmonic(windowSize);
     for (int i = 0; i < windowSize; ++i) {
         const auto t = static_cast<double>(i) / sampleRate;
-        highHarmonic[static_cast<std::size_t>(i)] = 0.5f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 900.0 * t))
-            + 0.25f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1800.0 * t))
-            + 0.15f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 2700.0 * t));
+        highHarmonic[static_cast<std::size_t>(i)] = 0.50f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 960.0 * t))
+            + 0.35f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1920.0 * t))
+            + 0.30f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 2880.0 * t));
     }
     detector.reset();
     detector.setConfidenceThreshold(0.95f);
     const auto highResult = detector.detect(highHarmonic.data(), windowSize);
     FT_EXPECT_TRUE(highResult.voiced);
-    FT_EXPECT_NEAR(centsBetween(highResult.f0Hz, 900.0f), 0.0f, 20.0f);
+    FT_EXPECT_NEAR(centsBetween(highResult.f0Hz, 960.0f), 0.0f, 20.0f);
 }
 }
 

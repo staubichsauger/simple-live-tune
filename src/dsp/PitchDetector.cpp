@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace simplelivetune::dsp {
 
@@ -207,13 +208,34 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
             && nsdf_[static_cast<std::size_t>(tau)] > kPeakPickFloor;
     };
 
+    const auto interpolatePeak = [this](int tau) {
+        const auto ym1 = nsdf_[static_cast<std::size_t>(tau - 1)];
+        const auto y0 = nsdf_[static_cast<std::size_t>(tau)];
+        const auto yp1 = nsdf_[static_cast<std::size_t>(tau + 1)];
+        auto refinedTau = static_cast<float>(tau);
+        auto refinedValue = y0;
+        const auto denom = ym1 - 2.0f * y0 + yp1;
+        if (std::abs(denom) > 1.0e-6f) {
+            const auto delta = 0.5f * (ym1 - yp1) / denom;
+            refinedTau += delta;
+            refinedValue = y0 - 0.25f * (ym1 - yp1) * delta;
+        }
+        if (!std::isfinite(refinedTau) || !std::isfinite(refinedValue))
+            return std::pair { 0.0f, 0.0f };
+        return std::pair { refinedTau, std::clamp(refinedValue, 0.0f, 1.0f) };
+    };
+
     // MPM: find the highest candidate peak, then pick the first (shortest-lag)
-    // peak within 93% of it. Include boundary lags minTau..maxTau since
-    // neighbor lags minTau-1 and maxTau+1 are populated.
+    // peak within 93% of it. Use interpolated peak heights in both passes so
+    // non-integer high-frequency fundamentals are not discarded before
+    // parabolic refinement.
     auto globalPeak = 0.0f;
     for (int tau = minTau; tau <= maxTau; ++tau) {
-        if (isLocalPeak(tau))
-            globalPeak = std::max(globalPeak, nsdf_[static_cast<std::size_t>(tau)]);
+        if (!isLocalPeak(tau))
+            continue;
+        const auto [refinedTau, refinedValue] = interpolatePeak(tau);
+        if (refinedTau >= 1.0f)
+            globalPeak = std::max(globalPeak, refinedValue);
     }
     if (globalPeak <= 0.0f)
         return unvoiced();
@@ -222,26 +244,10 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
     auto bestValue = 0.0f;
     auto bestF0Hz = 0.0f;
     for (int tau = minTau; tau <= maxTau; ++tau) {
-        const auto value = nsdf_[static_cast<std::size_t>(tau)];
-        if (!isLocalPeak(tau) || value < 0.93f * globalPeak)
+        if (!isLocalPeak(tau))
             continue;
-
-        auto refinedTau = static_cast<float>(tau);
-        auto refinedValue = value;
-        const auto ym1 = nsdf_[static_cast<std::size_t>(tau - 1)];
-        const auto y0 = value;
-        const auto yp1 = nsdf_[static_cast<std::size_t>(tau + 1)];
-        const auto denom = ym1 - 2.0f * y0 + yp1;
-        if (std::abs(denom) > 1.0e-6f) {
-            const auto delta = 0.5f * (ym1 - yp1) / denom;
-            refinedTau += delta;
-            refinedValue = y0 - 0.25f * (ym1 - yp1) * delta;
-        }
-
-        if (!std::isfinite(refinedValue) || refinedValue < confidenceThreshold_)
-            continue;
-
-        if (!std::isfinite(refinedTau) || refinedTau < 1.0f)
+        const auto [refinedTau, refinedValue] = interpolatePeak(tau);
+        if (refinedTau < 1.0f || refinedValue < 0.93f * globalPeak || refinedValue < confidenceThreshold_)
             continue;
 
         const auto f0Hz = static_cast<float>(sampleRate_ / refinedTau);
