@@ -30,12 +30,6 @@ add_library(simplelivetune_dsp
 target_include_directories(simplelivetune_dsp PUBLIC src)
 set_target_properties(simplelivetune_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-include(CheckIPOSupported)
-check_ipo_supported(RESULT SIMPLELIVETUNE_IPO_SUPPORTED)
-if(SIMPLELIVETUNE_IPO_SUPPORTED)
-    set_property(TARGET simplelivetune_dsp PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-endif()
-
 if(MSVC)
     target_compile_options(simplelivetune_dsp PRIVATE /W4)
 else()
@@ -62,6 +56,20 @@ add_test(NAME ratio_smoother COMMAND test_ratio_smoother)
 add_executable(test_engine tests/test_engine.cpp)
 target_link_libraries(test_engine PRIVATE simplelivetune_dsp)
 add_test(NAME engine COMMAND test_engine)
+
+include(CheckIPOSupported)
+check_ipo_supported(RESULT SIMPLELIVETUNE_IPO_SUPPORTED)
+if(SIMPLELIVETUNE_IPO_SUPPORTED)
+    set_property(TARGET
+        simplelivetune_dsp
+        offline_tune
+        test_pitch_detector
+        test_pitch_shifter
+        test_ratio_smoother
+        test_engine
+        PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE
+    )
+endif()
 
 if(SIMPLELIVETUNE_BUILD_PLUGIN)
     include(FetchContent)
