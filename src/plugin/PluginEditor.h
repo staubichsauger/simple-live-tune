@@ -39,7 +39,6 @@ public:
     // Called from the editor timer; hz <= 0 marks an unvoiced gap.
     void push(float inputHz, float correctedHz);
 
-    void resized() override;
     void paint(juce::Graphics& g) override;
 
 private:
@@ -50,12 +49,10 @@ private:
     };
 
     [[nodiscard]] static float normalizeHz(float hz);
-    void rebuildGridCache();
 
     std::vector<TracePoint> history_;
     std::size_t writeIndex_ = 0;
     std::size_t activePoints_ = 0;
-    juce::Image gridCache_;
     juce::Path inputPath_;
     juce::Path correctedPath_;
 

@@ -22,7 +22,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
-    juce::AudioProcessorParameter* getBypassParameter() const override { return apvts_.getParameter("bypass"); }
+    void processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -49,7 +49,8 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    bool applyParametersToEngine();
+    bool applyParametersToEngine(bool forceBypass = false);
+    void handlePendingReset(bool bypassed);
     void publishMeters(float pitchHz, float ratio, int targetNote);
     void publishNeutralMeters();
 
@@ -58,6 +59,7 @@ private:
     juce::AudioBuffer<float> monoBuffer_;
     float stereoBypassMix_ = 0.0f;
     float stereoBypassStep_ = 0.0025f;
+    std::atomic<bool> resetPending_ { false };
 
     std::atomic<float>* keyParam_ = nullptr;
     std::atomic<float>* scaleParam_ = nullptr;
@@ -74,6 +76,7 @@ private:
     std::atomic<float> lastPitchHz_ { 0.0f };
     std::atomic<float> currentRatio_ { 1.0f };
     std::atomic<int> targetNote_ { -1 };
+    mutable MeterSnapshot lastValidSnapshot_ {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SimpleLiveTuneAudioProcessor)
 };

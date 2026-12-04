@@ -123,6 +123,20 @@ void testTopRangeBoundaryPeak()
     const auto result = detector.detect(signal.data(), windowSize);
     FT_EXPECT_TRUE(result.voiced);
     FT_EXPECT_NEAR(centsBetween(result.f0Hz, 1000.0f), 0.0f, 10.0f);
+
+    // A weaker sub-threshold boundary harmonic (980 Hz) must not mask a valid
+    // fundamental (490 Hz) that passes the 0.95 confidence threshold.
+    std::vector<float> harmonic(windowSize);
+    for (int i = 0; i < windowSize; ++i) {
+        const auto t = static_cast<double>(i) / sampleRate;
+        harmonic[static_cast<std::size_t>(i)] = 0.12f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 490.0 * t))
+            + 0.68f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 980.0 * t));
+    }
+    detector.reset();
+    detector.setConfidenceThreshold(0.95f);
+    const auto harmonicResult = detector.detect(harmonic.data(), windowSize);
+    FT_EXPECT_TRUE(harmonicResult.voiced);
+    FT_EXPECT_NEAR(centsBetween(harmonicResult.f0Hz, 490.0f), 0.0f, 15.0f);
 }
 }
 

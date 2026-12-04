@@ -311,12 +311,16 @@ void testVibratoLegatoNoOvershoot()
     simplelivetune::dsp::PitchDetector detector;
     detector.prepare(sampleRate);
     auto maxOvershootCents = 0.0f;
+    auto voicedWindows = 0;
     for (auto start = 0.40; start + 0.06 < totalSeconds; start += 0.02) {
         const auto offset = static_cast<int>(sampleRate * start);
         const auto res = detector.detect(output.data() + offset, static_cast<int>(sampleRate * 0.06));
-        if (res.voiced)
+        if (res.voiced) {
             maxOvershootCents = std::max(maxOvershootCents, centsBetween(res.f0Hz, 329.6275569f));
+            ++voicedWindows;
+        }
     }
+    FT_EXPECT_TRUE(voicedWindows > 5);
     FT_EXPECT_TRUE(maxOvershootCents < 60.0f);
 }
 

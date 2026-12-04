@@ -66,12 +66,13 @@ bool readWav(const std::string& path, WavData& wav)
     in.read(id, 4);
     uint32_t riffSize = 0;
     char wave[4] {};
-    if (in.gcount() != 4 || !readU32(in, riffSize))
+    if (in.gcount() != 4 || !readU32(in, riffSize) || riffSize < 4)
         return false;
     in.read(wave, 4);
     if (in.gcount() != 4 || std::string(id, 4) != "RIFF" || std::string(wave, 4) != "WAVE")
         return false;
 
+    const auto containerEnd = std::min<uint64_t>(fileSize, static_cast<uint64_t>(riffSize) + 8u);
     bool hasFmt = false;
     bool hasData = false;
     uint16_t format = 0;
@@ -80,7 +81,7 @@ bool readWav(const std::string& path, WavData& wav)
 
     while (true) {
         const auto pos = in.tellg();
-        if (pos < 0 || static_cast<uint64_t>(pos) + 8 > fileSize)
+        if (pos < 0 || static_cast<uint64_t>(pos) + 8 > containerEnd)
             break;
 
         in.read(id, 4);
@@ -89,19 +90,19 @@ bool readWav(const std::string& path, WavData& wav)
             return false;
 
         const auto chunkDataPos = static_cast<uint64_t>(in.tellg());
-        if (chunkDataPos > fileSize || static_cast<uint64_t>(size) > fileSize - chunkDataPos)
+        if (chunkDataPos > containerEnd || static_cast<uint64_t>(size) > containerEnd - chunkDataPos)
             return false;
 
         const std::string chunkId(id, 4);
         if (chunkId == "fmt ") {
-            if (size < 16)
+            if (hasFmt || size < 16)
                 return false;
             uint32_t byteRate = 0;
             uint16_t blockAlign = 0;
             if (!readU16(in, format) || !readU16(in, wav.channels) || !readU32(in, wav.sampleRate)
                 || !readU32(in, byteRate) || !readU16(in, blockAlign) || !readU16(in, bits))
                 return false;
-            if (wav.channels == 0 || wav.sampleRate == 0)
+            if (wav.channels == 0 || wav.channels > 64 || wav.sampleRate < 8000 || wav.sampleRate > 384000)
                 return false;
             if (size > 16) {
                 in.ignore(static_cast<std::streamsize>(size - 16));
@@ -110,7 +111,7 @@ bool readWav(const std::string& path, WavData& wav)
             }
             hasFmt = true;
         } else if (chunkId == "data") {
-            if (!hasFmt || format != 1 || bits != 16 || wav.channels == 0 || wav.sampleRate == 0)
+            if (!hasFmt || hasData || format != 1 || bits != 16 || wav.channels == 0 || wav.sampleRate == 0)
                 return false;
             const auto frameBytes = static_cast<uint64_t>(wav.channels) * sizeof(int16_t);
             if (size == 0 || (static_cast<uint64_t>(size) % frameBytes) != 0)
@@ -127,7 +128,7 @@ bool readWav(const std::string& path, WavData& wav)
                 return false;
         }
 
-        if ((size % 2 == 1) && (chunkDataPos + size < fileSize)) {
+        if ((size % 2 == 1) && (chunkDataPos + size < containerEnd)) {
             in.ignore(1);
             if (in.gcount() != 1)
                 return false;

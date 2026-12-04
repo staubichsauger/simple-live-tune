@@ -71,7 +71,7 @@ float RatioSmoother::process(float targetRatio, int numSamples)
     }
     const auto targetCents = cachedTargetCents_;
 
-    if (std::abs(targetCents - currentCents_) < 1.0e-4f) {
+    if (std::abs(targetCents - currentCents_) < 5.0e-3f) {
         transitionActive_ = false;
         if (currentCents_ != targetCents) {
             currentCents_ = targetCents;

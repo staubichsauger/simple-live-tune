@@ -220,33 +220,39 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
 
     auto bestTau = 0;
     auto bestValue = 0.0f;
+    auto bestF0Hz = 0.0f;
     for (int tau = minTau; tau <= maxTau; ++tau) {
-        if (isLocalPeak(tau) && nsdf_[static_cast<std::size_t>(tau)] >= 0.93f * globalPeak) {
-            bestTau = tau;
-            bestValue = nsdf_[static_cast<std::size_t>(tau)];
-            break;
-        }
+        const auto value = nsdf_[static_cast<std::size_t>(tau)];
+        if (!isLocalPeak(tau) || value < 0.93f * globalPeak || value < confidenceThreshold_)
+            continue;
+
+        auto refinedTau = static_cast<float>(tau);
+        const auto ym1 = nsdf_[static_cast<std::size_t>(tau - 1)];
+        const auto y0 = value;
+        const auto yp1 = nsdf_[static_cast<std::size_t>(tau + 1)];
+        const auto denom = ym1 - 2.0f * y0 + yp1;
+        if (std::abs(denom) > 1.0e-6f)
+            refinedTau += 0.5f * (ym1 - yp1) / denom;
+
+        if (!std::isfinite(refinedTau) || refinedTau < 1.0f)
+            continue;
+
+        const auto f0Hz = static_cast<float>(sampleRate_ / refinedTau);
+        if (!std::isfinite(f0Hz)
+            || f0Hz < minFrequencyHz_ * 0.95f
+            || f0Hz > maxFrequencyHz_ * 1.05f)
+            continue;
+
+        bestTau = tau;
+        bestValue = value;
+        bestF0Hz = f0Hz;
+        break;
     }
 
-    if (bestTau == 0 || bestValue < confidenceThreshold_)
+    if (bestTau == 0)
         return unvoiced();
 
-    float refinedTau = static_cast<float>(bestTau);
-    const auto ym1 = nsdf_[static_cast<std::size_t>(bestTau - 1)];
-    const auto y0 = nsdf_[static_cast<std::size_t>(bestTau)];
-    const auto yp1 = nsdf_[static_cast<std::size_t>(bestTau + 1)];
-    const auto denom = ym1 - 2.0f * y0 + yp1;
-    if (std::abs(denom) > 1.0e-6f)
-        refinedTau += 0.5f * (ym1 - yp1) / denom;
-
-    if (!std::isfinite(refinedTau) || refinedTau < 1.0f)
-        return unvoiced();
-
-    result.f0Hz = static_cast<float>(sampleRate_ / refinedTau);
-    if (!std::isfinite(result.f0Hz)
-        || result.f0Hz < minFrequencyHz_ * 0.95f
-        || result.f0Hz > maxFrequencyHz_ * 1.05f)
-        return unvoiced();
+    result.f0Hz = bestF0Hz;
     result.confidence = std::clamp(bestValue, 0.0f, 1.0f);
     result.voiced = true;
 

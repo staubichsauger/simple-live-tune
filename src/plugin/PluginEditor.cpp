@@ -204,29 +204,15 @@ void PitchTraceComponent::push(float inputHz, float correctedHz)
         repaint();
 }
 
-void PitchTraceComponent::resized()
+void PitchTraceComponent::paint(juce::Graphics& g)
 {
-    rebuildGridCache();
-}
-
-void PitchTraceComponent::rebuildGridCache()
-{
-    const auto width = getWidth();
-    const auto height = getHeight();
-    if (width <= 0 || height <= 0) {
-        gridCache_ = {};
-        return;
-    }
-
-    gridCache_ = juce::Image(juce::Image::ARGB, width, height, true);
-    juce::Graphics g(gridCache_);
     g.fillAll(juce::Colour(0xff1d1f27));
 
     const auto bounds = getLocalBounds().toFloat();
     g.setColour(juce::Colour(0xff14161c));
     g.fillRoundedRectangle(bounds, 6.0f);
 
-    // Octave gridlines (C2..C6).
+    // Octave gridlines (C2..C6), drawn vector-sharp at any display scale.
     g.setFont(juce::FontOptions(11.0f));
     for (int octave = 2; octave <= 6; ++octave) {
         const auto hz = kMinTraceHz * std::pow(2.0f, static_cast<float>(octave - 2));
@@ -238,22 +224,10 @@ void PitchTraceComponent::rebuildGridCache()
         g.drawText("C" + juce::String(octave), static_cast<int>(bounds.getX()) + 4,
             static_cast<int>(y) - 13, 30, 12, juce::Justification::left);
     }
-}
-
-void PitchTraceComponent::paint(juce::Graphics& g)
-{
-    if (gridCache_.isValid())
-        g.drawImageAt(gridCache_, 0, 0);
-    else {
-        g.fillAll(juce::Colour(0xff1d1f27));
-        g.setColour(juce::Colour(0xff14161c));
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.0f);
-    }
 
     if (activePoints_ == 0)
         return;
 
-    const auto bounds = getLocalBounds().toFloat();
     const auto count = history_.size();
     const auto xStep = (bounds.getWidth() - 8.0f) / static_cast<float>(count - 1);
     const auto xStart = bounds.getX() + 4.0f;
