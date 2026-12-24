@@ -249,16 +249,17 @@ PitchResult PitchDetector::pickResult(int minTau, int maxTau)
         const auto [refinedTau, refinedValue] = interpolatePeak(tau);
         if (refinedTau < 1.0f || refinedValue < 0.93f * globalPeak)
             continue;
-        // Gate the chosen peak only. Skipping ahead to a clearer longer-lag
-        // peak would report a subharmonic (usually an octave down).
-        if (refinedValue < confidenceThreshold_)
-            break;
 
         const auto f0Hz = static_cast<float>(sampleRate_ / refinedTau);
         if (!std::isfinite(f0Hz)
             || f0Hz < minFrequencyHz_ * 0.95f
             || f0Hz > maxFrequencyHz_ * 1.05f)
             continue;
+
+        // Gate the first in-range peak only. Skipping ahead to a clearer longer-lag
+        // peak would report a subharmonic (usually an octave down).
+        if (refinedValue < confidenceThreshold_)
+            break;
 
         bestTau = tau;
         bestValue = refinedValue;
