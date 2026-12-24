@@ -90,8 +90,9 @@ simple-live-tune/
   **Hop**: 64 samples at audio rate.
 - **Outputs**: `f0` (Hz), `confidence` (NSDF peak clarity 0–1), `voiced` flag.
 - **Unvoiced handling**: below confidence threshold (breaths, consonants,
-  silence) → the last correction, including predicted vibrato, continues for up
-  to 60 ms to bridge short detection dropouts, then the smoother drifts the ratio back toward 1.0.
+  silence) → the last settled correction (without its vibrato part) is held
+  for up to 60 ms to bridge short detection dropouts, then the smoother drifts
+  the ratio back toward 1.0.
 - The first complete window initializes the NSDF correlation cache. Subsequent
   overlapping windows update it by removing the outgoing hop and adding the
   incoming hop, reducing recurring work from `O(window × maxLag)` to
@@ -111,9 +112,12 @@ simple-live-tune/
   vibrato.
 - An observer models the pitch as a slow centre plus one 4–8 Hz oscillation with
   adaptive rate. The engine maps notes from the centre and corrects the
-  oscillation from its value extrapolated past both lags.
+  oscillation from its value extrapolated past the detection lag. That part of
+  the correction bypasses the retune smoother (it has its own 3 ms smoothing),
+  so it can end as soon as the vibrato does.
 - Confidence falls to 0 when the oscillation does not predict the input well;
-  the engine then uses the raw detected pitch.
+  the engine then uses the raw detected pitch. An established model that misses
+  several readings in a row, as after a note change, is discarded.
 - An oscillation centred between two allowed notes and swinging from one to the
   other (within ~25 cents) is treated as a trill, not vibrato, and also uses the
   raw pitch.

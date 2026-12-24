@@ -17,6 +17,13 @@ constexpr auto kStatsSeconds = 0.05f;
 constexpr auto kDamping = 0.5f; // width of the band around the tracked rate
 constexpr auto kRateAdaptation = 4.0f;
 constexpr auto kReseedJumpCents = 120.0f; // larger steps are notes, not vibrato
+// A model that misses by this much (or this share of the depth) on consecutive
+// readings does not describe the singer. Once established, it is discarded, as
+// after a note change; before that it is only distrusted and keeps learning.
+constexpr auto kMissCents = 20.0f;
+constexpr auto kMissDepthRatio = 0.6f;
+constexpr auto kMaxMisses = 3;
+constexpr auto kEstablishedConfidence = 0.9f;
 constexpr auto kMinDepthCents = 6.0f; // confidence ramps up from here to twice this
 // Prediction error relative to vibrato depth: trusted below the first bound,
 // ignored above the second.
@@ -49,6 +56,8 @@ void VibratoTracker::seed(float cents)
     meanSquareDepth_ = 0.0f;
     meanSquareError_ = kUnknownError;
     confidence_ = 0.0f;
+    established_ = false;
+    missedPredictions_ = 0;
 }
 
 void VibratoTracker::advance()
@@ -73,6 +82,14 @@ void VibratoTracker::update(float cents)
     advance();
 
     const auto error = cents - centreCents_ - inPhase_;
+    const auto missed = std::abs(error) > std::max(kMissCents, kMissDepthRatio * depthCents());
+    missedPredictions_ = missed ? std::min(missedPredictions_ + 1, kMaxMisses) : 0;
+    const auto mismatched = missedPredictions_ >= kMaxMisses;
+    if (mismatched && established_) {
+        seed(cents);
+        return;
+    }
+
     centreCents_ += centreGain_ * error;
     inPhase_ += 2.0f * kDamping * angularRate_ * dt_ * error;
 
@@ -93,7 +110,8 @@ void VibratoTracker::update(float cents)
     const auto depth = std::clamp(depthCents() / kMinDepthCents - 1.0f, 0.0f, 1.0f);
     // Pinned at the lower limit means the movement is slower than vibrato.
     const auto inRange = std::clamp((angularRate_ - kMinRate) / kRateFadeWidth, 0.0f, 1.0f);
-    confidence_ = regularity * depth * inRange;
+    confidence_ = mismatched ? 0.0f : regularity * depth * inRange;
+    established_ = established_ || confidence_ >= kEstablishedConfidence;
 }
 
 float VibratoTracker::depthCents() const
