@@ -18,9 +18,6 @@ public:
 
     // 0 = no regular vibrato present, 1 = fully locked on.
     [[nodiscard]] float confidence() const { return confidence_; }
-    [[nodiscard]] float centreCents() const { return centreCents_; }
-    // Smoothed peak deviation from the centre.
-    [[nodiscard]] float depthCents() const;
     // Vibrato offset from the centre at the latest reading.
     [[nodiscard]] float offsetCents() const { return inPhase_; }
     // Vibrato offset extrapolated secondsAhead past the latest reading.
@@ -29,6 +26,7 @@ public:
 
 private:
     void seed(float cents);
+    [[nodiscard]] float depthCents() const; // smoothed peak deviation
 
     float dt_ = 1.0f / 750.0f;
     float centreGain_ = 0.0f;
