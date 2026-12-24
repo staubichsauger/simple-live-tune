@@ -4,6 +4,7 @@
 #include "dsp/PitchDetector.h"
 #include "dsp/PitchShifter.h"
 #include "dsp/RatioSmoother.h"
+#include "dsp/RecentRange.h"
 #include "dsp/RingBuffer.h"
 #include "dsp/ScaleMapper.h"
 #include "dsp/VibratoTracker.h"
@@ -63,6 +64,7 @@ private:
     dsp::PitchDetector detector_;
     dsp::ScaleMapper mapper_;
     dsp::VibratoTracker vibrato_;
+    dsp::RecentRange pitchRange_;
     dsp::RatioSmoother smoother_;
     dsp::RatioSmoother vibratoSmoother_;
     dsp::PitchShifter shifter_;

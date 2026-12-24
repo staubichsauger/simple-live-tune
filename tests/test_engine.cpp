@@ -280,12 +280,12 @@ void testDropoutAfterGlideWithPreservedVibrato()
 }
 
 // Sings an oscillation between two pitches (cents above A4) and returns the
-// interval left between them after correction. Steepness 1 is a rounded
+// smallest interval left between two consecutive notes after correction, so
+// that a single flattened note is not averaged away. Steepness 1 is a rounded
 // movement, 10 is stepped.
 double measureOscillationInterval(double lowerCents, double upperCents, double steepness,
-    const simplelivetune::engine::TuneParameters& params = {})
+    const simplelivetune::engine::TuneParameters& params = {}, double rateHz = 5.0)
 {
-    constexpr auto rateHz = 5.0;
     const auto inputCents = [&](double t) {
         const auto shape = std::tanh(steepness * std::sin(2.0 * std::numbers::pi * rateHz * t)) / std::tanh(steepness);
         return 0.5 * (lowerCents + upperCents) + 0.5 * (upperCents - lowerCents) * shape;
@@ -302,25 +302,29 @@ double measureOscillationInterval(double lowerCents, double upperCents, double s
     engine.setParameters(params);
     std::vector<float> output(input.size());
     // Average corrected pitch around the middle of each upper and lower note.
-    double upperSum = 0.0, lowerSum = 0.0;
-    int upperCount = 0, lowerCount = 0;
+    struct Note { double sum = 0.0; int count = 0; };
+    std::vector<Note> notes(static_cast<std::size_t>(2.0 * rateHz * 3.0) + 2);
     for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
         engine.process(input.data() + pos, output.data() + pos, 64);
         const auto t = static_cast<double>(pos + 64) / sampleRate;
-        if (t < 1.0)
+        const auto halfCycles = 2.0 * rateHz * t;
+        const auto index = std::floor(halfCycles);
+        if (std::abs(halfCycles - index - 0.5) >= 0.1)
             continue;
-        const auto cents = inputCents(t) + 1200.0 * std::log2(static_cast<double>(engine.currentRatio()));
-        const auto cycle = t * rateHz - std::floor(t * rateHz);
-        if (std::abs(cycle - 0.25) < 0.05) {
-            upperSum += cents;
-            ++upperCount;
-        } else if (std::abs(cycle - 0.75) < 0.05) {
-            lowerSum += cents;
-            ++lowerCount;
-        }
+        auto& note = notes[static_cast<std::size_t>(index)];
+        note.sum += inputCents(t) + 1200.0 * std::log2(static_cast<double>(engine.currentRatio()));
+        ++note.count;
     }
-    FT_EXPECT_TRUE(upperCount > 0 && lowerCount > 0);
-    return upperSum / upperCount - lowerSum / lowerCount;
+    // Skip the first second and a possibly incomplete last note. Even indices
+    // are upper notes.
+    auto smallest = 1.0e9;
+    const auto first = static_cast<std::size_t>(std::ceil(2.0 * rateHz));
+    const auto last = static_cast<std::size_t>(2.0 * rateHz * 2.9);
+    for (auto n = first; n + 1 < last; ++n) {
+        const auto step = notes[n].sum / notes[n].count - notes[n + 1].sum / notes[n + 1].count;
+        smallest = std::min(smallest, n % 2 == 0 ? step : -step);
+    }
+    return smallest;
 }
 
 // A trill is an oscillation between two notes, not vibrato around the pitch
@@ -332,6 +336,14 @@ void testTrillKeepsItsInterval()
             for (auto detuneCents : { -25.0, 0.0, 20.0, 25.0 })
                 FT_EXPECT_TRUE(measureOscillationInterval(detuneCents, detuneCents + intervalCents, steepness)
                     > 0.6 * intervalCents);
+
+    // No note may be flattened at any speed, also while the tracker locks on.
+    for (auto intervalCents : { 200.0, 300.0 })
+        for (auto steepness : { 1.0, 10.0 })
+            for (auto detuneCents : { -20.0, 0.0, 20.0 })
+                for (auto rateHz : { 4.5, 5.5, 6.5, 7.5, 8.5 })
+                    FT_EXPECT_TRUE(measureOscillationInterval(
+                        detuneCents, detuneCents + intervalCents, steepness, {}, rateHz) > 0.75 * intervalCents);
 }
 
 // Deep vibrato around a scale note with unequal neighbours (E: D below, F above)

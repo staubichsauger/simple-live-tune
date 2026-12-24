@@ -21,6 +21,8 @@ constexpr auto kVibratoSmoothingMs = 3.0f;
 constexpr auto kSettledChangeCents = 15.0f;
 // Input below the gate for this long is a pause, not a detection dropout.
 constexpr auto kSilenceSeconds = 0.008;
+// One period of the slowest tracked oscillation.
+constexpr auto kTrillWindowSeconds = 0.250;
 constexpr auto kAnalysisFilterLagSeconds = 0.0005;
 }
 
@@ -45,6 +47,7 @@ void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     const auto hopRate = sampleRate_ / static_cast<double>(hopSize_);
     vibratoAlpha_ = static_cast<float>(1.0 - std::exp(-2.0 * std::numbers::pi * kVibratoTrackerCutoffHz / hopRate));
     vibrato_.prepare(hopRate);
+    pitchRange_.prepare(hopRate, kTrillWindowSeconds);
     // A detected pitch describes the middle of its trailing window.
     detectionLagSeconds_ = static_cast<float>(
         0.5 * static_cast<double>(detectorWindow_) / analysisSampleRate_ + kAnalysisFilterLagSeconds);
@@ -65,6 +68,7 @@ void TuneEngine::reset()
     downsampler_.reset();
     mapper_.reset();
     detector_.reset();
+    pitchRange_.reset();
     vibrato_.reset();
     smoother_.reset();
     vibratoSmoother_.reset();
@@ -119,15 +123,19 @@ void TuneEngine::setParameters(const TuneParameters& parameters)
 float TuneEngine::vibratoTrust() const
 {
     // A trill oscillates too, but treating it as vibrato would flatten it to a
-    // pitch between its two notes.
-    const auto centreMidi = 69.0f + vibrato_.centreCents() / 100.0f;
+    // pitch between its two notes. Judge that from the notes actually reached:
+    // the tracker's own estimate is unreliable while it is locking on.
+    if (pitchRange_.empty())
+        return 0.0f;
+    const auto centreCents = 0.5f * (pitchRange_.low() + pitchRange_.high());
     // The detector averages over its window, which makes fast movement read
     // shallower than it is. (The cap only matters below ~6 kHz sample rate.)
     const auto halfWindowPhase = std::min(0.5f * std::numbers::pi_v<float>, 0.5f * vibrato_.angularRate()
         * static_cast<float>(static_cast<double>(detectorWindow_) / analysisSampleRate_));
-    const auto depthCents = vibrato_.depthCents() * halfWindowPhase / std::sin(halfWindowPhase);
+    const auto depthCents = 0.5f * (pitchRange_.high() - pitchRange_.low())
+        * halfWindowPhase / std::sin(halfWindowPhase);
     return vibrato_.confidence()
-        * (1.0f - mapper_.trillLikelihood(centreMidi, depthCents / 100.0f));
+        * (1.0f - mapper_.trillLikelihood(69.0f + centreCents / 100.0f, depthCents / 100.0f));
 }
 
 void TuneEngine::updateCorrection(float steadyCents, float noteCents)
@@ -206,6 +214,7 @@ void TuneEngine::runControlHop()
 
         const auto inputCents = 1200.0f * std::log2(pitch.f0Hz / 440.0f);
         vibrato_.update(inputCents);
+        pitchRange_.add(inputCents);
         // Split off tracked vibrato so it neither flips the target note nor
         // gets corrected late. With no regular vibrato, steadyCents is simply
         // the detected pitch.
@@ -245,6 +254,7 @@ void TuneEngine::runControlHop()
         // of another note, but keeps its phase in case it continues. A pause
         // releases the correction at once: what follows is a new note.
         vibrato_.advance();
+        pitchRange_.skip();
         recentReadings_ = 0;
         if (correctionActive_ && unvoicedHops_ < correctionHoldHops_ && !inputFellSilent()) {
             targetRatio_ = settledRatio_;

@@ -96,9 +96,9 @@ float ScaleMapper::mapFrequency(float f0Hz)
 
 float ScaleMapper::trillLikelihood(float centreMidiNote, float depthSemitones) const
 {
-    // Tolerances leave room for off-pitch singing and for stepped trills, whose
-    // tracked depth exceeds half their interval. The lower depth bound is tight
-    // so that ordinary vibrato sung off pitch is not taken for a trill.
+    // Tolerances leave room for off-pitch singing and overshoot. The lower depth
+    // bound is tight so that ordinary vibrato sung off pitch is not taken for a
+    // trill.
     const auto base = static_cast<int>(std::floor(centreMidiNote));
     auto likelihood = 0.0f;
     for (int lower = base - kMaxTrillReach; lower <= base + 1; ++lower) {
