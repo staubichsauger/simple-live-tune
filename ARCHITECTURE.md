@@ -118,6 +118,9 @@ simple-live-tune/
 - Confidence falls to 0 when the oscillation does not predict the input well;
   the engine then uses the raw detected pitch. An established model that misses
   several readings in a row, as after a note change, is discarded.
+- When the model locks on and the target note was chosen less than 250 ms ago,
+  the note is chosen again by the centre of the oscillation, without
+  hysteresis; an earlier swing may have picked the farther note.
 - An oscillation is treated as a trill, not vibrato, and also uses the raw
   pitch, if over the last 250 ms its lowest and highest pitch match two allowed
   notes (both up to ~25 cents off in the same direction, or an interval up to

@@ -49,6 +49,11 @@ public:
     [[nodiscard]] bool empty() const { return low() > high(); }
     [[nodiscard]] float low() const { return total().low; }
     [[nodiscard]] float high() const { return total().high; }
+    [[nodiscard]] float middle() const
+    {
+        const auto all = total();
+        return 0.5f * (all.low + all.high);
+    }
 
     // Mean squared distance from the middle of the range, relative to its
     // ends: 1 when the values sit at either end, 0.5 for a sine wave.

@@ -19,6 +19,9 @@ public:
     void reset();
 
     [[nodiscard]] float mapFrequency(float f0Hz);
+    // Hold the allowed note nearest to this pitch (cents from A4), whichever
+    // note was held before.
+    void chooseNearest(float centsFromA4);
     // How well an oscillation matches a trill between two allowed notes: 1 if
     // it is centred between them and swings from one to the other, 0 if not.
     [[nodiscard]] float trillLikelihood(float centreMidiNote, float depthSemitones) const;
