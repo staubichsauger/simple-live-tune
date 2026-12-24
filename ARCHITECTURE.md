@@ -118,9 +118,12 @@ simple-live-tune/
 - Confidence falls to 0 when the oscillation does not predict the input well;
   the engine then uses the raw detected pitch. An established model that misses
   several readings in a row, as after a note change, is discarded.
-- If the lowest and highest pitch of the last 250 ms match two allowed notes
-  (within ~25 cents), the oscillation is treated as a trill, not vibrato, and
-  also uses the raw pitch.
+- An oscillation is treated as a trill, not vibrato, and also uses the raw
+  pitch, if over the last 250 ms its lowest and highest pitch match two allowed
+  notes (both up to ~25 cents off in the same direction, or an interval up to
+  ~5% too narrow), or if it is stepped, resting on its notes instead of moving
+  smoothly. Steps are recognisable up to about 6.5 Hz. A smooth trill with a
+  narrower interval cannot be told apart from deep vibrato.
 
 ### 3.3 RatioSmoother
 - Works in **log-pitch (cents)** domain: `smoothed += α * (target − smoothed)`.
