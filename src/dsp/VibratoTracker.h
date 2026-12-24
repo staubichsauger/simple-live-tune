@@ -12,6 +12,9 @@ public:
     void reset();
     // Feed one pitch reading; call at the rate given to prepare().
     void update(float cents);
+    // Coast one step without a reading, so the phase stays right across
+    // detection dropouts.
+    void advance();
     // Move the centre on a note change while keeping the vibrato phase.
     void recentre(float cents) { centreCents_ = cents; }
 

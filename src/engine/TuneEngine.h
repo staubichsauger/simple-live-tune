@@ -42,6 +42,7 @@ public:
 
 private:
     void runControlHop();
+    [[nodiscard]] float correctionRatio() const;
 
     double sampleRate_ = 48000.0;
     double analysisSampleRate_ = 12000.0;
@@ -61,6 +62,10 @@ private:
     dsp::PitchShifter shifter_;
     float targetRatio_ = 1.0f;
     float lastPitchHz_ = 0.0f;
+    // Inputs of the current correction, kept to bridge detection dropouts.
+    bool correctionActive_ = false;
+    float steadyCents_ = 0.0f;
+    float noteCents_ = 0.0f;
     // Vibrato preservation: slow tracker of the input pitch (in cents); the
     // fast remainder is the vibrato that vibratoAmount adds back.
     bool vibratoTrackerActive_ = false;
