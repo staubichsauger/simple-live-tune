@@ -150,8 +150,8 @@ void testToleranceDoesNotDoublePreservedVibrato()
         FT_EXPECT_TRUE(measureOutputPitchSpread(vibratoAmount, 6.0, 20.0f, 50.0f) < 85.0f);
 }
 
-// A few ms of noise interrupt detection during steady vibrato. The correction
-// must stay in phase with the singer through and after the gap.
+// A few ms of noise interrupt detection during steady vibrato. Vibrato is not
+// corrected while the pitch is unknown, but must be back in phase right after.
 void testVibratoStaysInPhaseThroughDropout()
 {
     constexpr auto vibratoHz = 7.0;
@@ -181,12 +181,49 @@ void testVibratoStaysInPhaseThroughDropout()
     for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
         engine.process(input.data() + pos, output.data() + pos, 64);
         const auto t = static_cast<double>(pos + 64) / sampleRate;
-        if (t > 0.95 && t < 1.15) {
+        if ((t > 0.90 && t < 1.0) || (t > 1.06 && t < 1.25)) {
             const auto correction = 1200.0 * std::log2(static_cast<double>(engine.currentRatio()));
             maxResidualCents = std::max(maxResidualCents, std::abs(vibratoCents(t) + correction));
         }
     }
     FT_EXPECT_TRUE(maxResidualCents < 20.0);
+}
+
+// Steady A4, optionally with vibrato, then a short gap and a steady in-tune new
+// note. Returns the largest correction from 40 ms into the new note on.
+double measureCorrectionAfterNoteChange(double newNoteCents, double vibratoDepthCents, double gapSeconds)
+{
+    constexpr auto changeSeconds = 1.0;
+    std::vector<float> input(static_cast<std::size_t>(sampleRate * 1.4));
+    double phase = 0.0;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto t = static_cast<double>(i) / sampleRate;
+        const auto cents = t < changeSeconds ? vibratoDepthCents * std::sin(2.0 * std::numbers::pi * 6.0 * t) : newNoteCents;
+        phase += 2.0 * std::numbers::pi * 440.0 * std::exp2(cents / 1200.0) / sampleRate;
+        const auto silent = t >= changeSeconds && t < changeSeconds + gapSeconds;
+        input[i] = silent ? 0.0f : 0.4f * static_cast<float>(std::sin(phase));
+    }
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    engine.setParameters({});
+    std::vector<float> output(input.size());
+    auto maxCorrection = 0.0;
+    for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
+        engine.process(input.data() + pos, output.data() + pos, 64);
+        if (static_cast<double>(pos + 64) / sampleRate > changeSeconds + gapSeconds + 0.04)
+            maxCorrection = std::max(maxCorrection, std::abs(1200.0 * std::log2(static_cast<double>(engine.currentRatio()))));
+    }
+    return maxCorrection;
+}
+
+// Neither a reading taken mid-step nor the previous note's vibrato may bend the
+// start of a new, in-tune note.
+void testNoteChangeDoesNotInheritCorrection()
+{
+    FT_EXPECT_TRUE(measureCorrectionAfterNoteChange(200.0, 0.0, 0.0) < 10.0);
+    for (auto newNoteCents : { -200.0, -100.0, 100.0, 200.0 })
+        for (auto vibratoDepthCents : { 25.0, 40.0 })
+            FT_EXPECT_TRUE(measureCorrectionAfterNoteChange(newNoteCents, vibratoDepthCents, 0.010) < 12.0);
 }
 
 // Sings an oscillation between two pitches (cents above A4) and returns the
@@ -530,6 +567,7 @@ int main()
     testVibratoIsNotExaggerated();
     testToleranceDoesNotDoublePreservedVibrato();
     testVibratoStaysInPhaseThroughDropout();
+    testNoteChangeDoesNotInheritCorrection();
     testTrillKeepsItsInterval();
     testDeepVibratoIsContinuousAcrossScaleNotes();
     testTuneTolerance();

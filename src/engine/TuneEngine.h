@@ -8,6 +8,7 @@
 #include "dsp/ScaleMapper.h"
 #include "dsp/VibratoTracker.h"
 
+#include <array>
 #include <vector>
 
 namespace simplelivetune::engine {
@@ -36,14 +37,17 @@ public:
     void process(const float* input, float* output, int numSamples);
 
     [[nodiscard]] float lastDetectedPitchHz() const { return lastPitchHz_; }
-    [[nodiscard]] float currentRatio() const { return smoother_.currentRatio(); }
+    [[nodiscard]] float currentRatio() const { return smoother_.currentRatio() * vibratoSmoother_.currentRatio(); }
     // Target note of the most recent correction, or -1 while unvoiced.
     [[nodiscard]] int lastTargetMidiNote() const { return lastPitchHz_ > 0.0f ? previousMappedNote_ : -1; }
 
 private:
     void runControlHop();
     [[nodiscard]] float vibratoTrust() const;
-    [[nodiscard]] float correctionRatio() const;
+    // Recompute both target ratios from steadyCents_, noteCents_ and vibrato_.
+    void updateCorrection();
+    void releaseCorrection();
+    void rememberSettledCorrection();
 
     double sampleRate_ = 48000.0;
     double analysisSampleRate_ = 12000.0;
@@ -60,13 +64,22 @@ private:
     dsp::ScaleMapper mapper_;
     dsp::VibratoTracker vibrato_;
     dsp::RatioSmoother smoother_;
+    dsp::RatioSmoother vibratoSmoother_;
     dsp::PitchShifter shifter_;
     float targetRatio_ = 1.0f;
+    float vibratoTargetRatio_ = 1.0f;
     float lastPitchHz_ = 0.0f;
-    // Inputs of the current correction, kept to bridge detection dropouts.
+    // Inputs of the current correction.
     bool correctionActive_ = false;
     float steadyCents_ = 0.0f;
     float vibratoTrust_ = 0.0f;
+    // Last correction made while the pitch was not moving fast; this is what
+    // bridges detection dropouts.
+    static constexpr int kSettledReadings = 8;
+    std::array<float, kSettledReadings> recentSteadyCents_ {};
+    int recentReadings_ = 0;
+    float settledSteadyCents_ = 0.0f;
+    float settledNoteCents_ = 0.0f;
     float noteCents_ = 0.0f;
     // Vibrato preservation: slow tracker of the input pitch (in cents); the
     // fast remainder is the vibrato that vibratoAmount adds back.

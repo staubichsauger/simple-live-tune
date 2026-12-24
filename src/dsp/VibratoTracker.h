@@ -12,8 +12,8 @@ public:
     void reset();
     // Feed one pitch reading; call at the rate given to prepare().
     void update(float cents);
-    // Coast one step without a reading, so the phase stays right across
-    // detection dropouts.
+    // Coast one step without a reading, so the phase is still right after a
+    // detection dropout.
     void advance();
 
     // 0 = no regular vibrato present, 1 = fully locked on.
@@ -41,6 +41,8 @@ private:
     float meanSquareDepth_ = 0.0f;
     float meanSquareError_ = 0.0f;
     float confidence_ = 0.0f;
+    bool established_ = false; // has been trusted since the last seed
+    int missedPredictions_ = 0;
 };
 
 } // namespace simplelivetune::dsp
