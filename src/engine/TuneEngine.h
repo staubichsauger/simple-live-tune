@@ -23,7 +23,7 @@ struct TuneParameters {
     // is left untouched.
     float toleranceCents = 0.0f;
     float confidenceThreshold = 0.95f;
-    float gateDb = -45.0f; // input below this RMS level is never corrected
+    float gateDb = -45.0f; // input staying below this RMS level is not corrected
     bool bypass = false;
 };
 
@@ -66,6 +66,7 @@ private:
     int previousMappedNote_ = -1;
     int unvoicedHops_ = 0;
     int unvoicedHoldHops_ = 30;
+    int correctionHoldHops_ = 45;
     float bypassMix_ = 0.0f;
     float bypassStep_ = 0.0025f;
     bool parametersInitialized_ = false;

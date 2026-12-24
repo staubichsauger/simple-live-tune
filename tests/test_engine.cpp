@@ -324,6 +324,44 @@ void testVibratoLegatoNoOvershoot()
     FT_EXPECT_TRUE(maxOvershootCents < 60.0f);
 }
 
+void testShortDropoutHoldsCorrection()
+{
+    // 430 Hz needs ~+40 cents. A few ms of noise makes the detector lose the
+    // pitch; the correction must not dip toward zero and back. A long
+    // unvoiced stretch must still release it.
+    auto input = makeSine(430.0f, 1.2, 0.4f);
+    std::uint32_t state = 42u;
+    const auto addNoise = [&](double from, double to) {
+        for (auto i = static_cast<std::size_t>(sampleRate * from); i < static_cast<std::size_t>(sampleRate * to); ++i) {
+            state = state * 1664525u + 1013904223u;
+            input[i] = (static_cast<float>(state >> 8) / 8388608.0f - 1.0f) * 0.4f;
+        }
+    };
+    addNoise(0.500, 0.506);
+    addNoise(0.800, 1.100);
+
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    simplelivetune::engine::TuneParameters params;
+    params.retuneTimeMs = 5.0f;
+    engine.setParameters(params);
+
+    std::vector<float> output(input.size());
+    auto minCentsAroundDropout = 1.0e9f;
+    auto centsAfterLongNoise = 1.0e9f;
+    for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
+        engine.process(input.data() + pos, output.data() + pos, 64);
+        const auto t = static_cast<double>(pos) / sampleRate;
+        const auto cents = 1200.0f * std::log2(engine.currentRatio());
+        if (t > 0.45 && t < 0.60)
+            minCentsAroundDropout = std::min(minCentsAroundDropout, cents);
+        if (t > 1.05 && t < 1.10)
+            centsAfterLongNoise = std::min(centsAfterLongNoise, std::abs(cents));
+    }
+    FT_EXPECT_TRUE(minCentsAroundDropout > 25.0f);
+    FT_EXPECT_TRUE(centsAfterLongNoise < 1.0f);
+}
+
 void testEmptyCustomScaleFallsBackToUnity()
 {
     simplelivetune::dsp::ScaleMapper mapper;
@@ -345,5 +383,6 @@ int main()
     testUnpreparedAndNonFiniteInputs();
     testSmoothBypassToggle();
     testVibratoLegatoNoOvershoot();
+    testShortDropoutHoldsCorrection();
     testEmptyCustomScaleFallsBackToUnity();
 }
