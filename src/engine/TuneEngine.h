@@ -44,10 +44,10 @@ public:
 private:
     void runControlHop();
     [[nodiscard]] float vibratoTrust() const;
-    // Recompute both target ratios from steadyCents_, noteCents_ and vibrato_.
-    void updateCorrection();
+    void updateCorrection(float steadyCents, float noteCents);
+    void rememberSettledCorrection(float steadyCents);
     void releaseCorrection();
-    void rememberSettledCorrection();
+    [[nodiscard]] bool inputFellSilent() const;
 
     double sampleRate_ = 48000.0;
     double analysisSampleRate_ = 12000.0;
@@ -69,18 +69,15 @@ private:
     float targetRatio_ = 1.0f;
     float vibratoTargetRatio_ = 1.0f;
     float lastPitchHz_ = 0.0f;
-    // Inputs of the current correction.
     bool correctionActive_ = false;
-    float steadyCents_ = 0.0f;
     float vibratoTrust_ = 0.0f;
     // Last correction made while the pitch was not moving fast; this is what
     // bridges detection dropouts.
     static constexpr int kSettledReadings = 8;
     std::array<float, kSettledReadings> recentSteadyCents_ {};
     int recentReadings_ = 0;
-    float settledSteadyCents_ = 0.0f;
-    float settledNoteCents_ = 0.0f;
-    float noteCents_ = 0.0f;
+    float settledRatio_ = 1.0f;
+    float gateRms_ = 0.0f;
     // Vibrato preservation: slow tracker of the input pitch (in cents); the
     // fast remainder is the vibrato that vibratoAmount adds back.
     bool vibratoTrackerActive_ = false;
@@ -89,7 +86,7 @@ private:
     int previousMappedNote_ = -1;
     int unvoicedHops_ = 0;
     int unvoicedHoldHops_ = 30;
-    int correctionHoldHops_ = 45;
+    int correctionHoldHops_ = 34;
     float bypassMix_ = 0.0f;
     float bypassStep_ = 0.0025f;
     bool parametersInitialized_ = false;

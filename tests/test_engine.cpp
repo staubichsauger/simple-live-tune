@@ -226,6 +226,59 @@ void testNoteChangeDoesNotInheritCorrection()
             FT_EXPECT_TRUE(measureCorrectionAfterNoteChange(newNoteCents, vibratoDepthCents, 0.010) < 12.0);
 }
 
+// Sings pitchCents(t) (cents above A4) with [gapStart, gapEnd) replaced by noise
+// or silence and returns the correction in cents at the requested times.
+template <typename PitchFunction>
+std::vector<double> correctionsAt(const std::vector<double>& times, PitchFunction pitchCents,
+    double gapStart, double gapEnd, float noiseLevel, const simplelivetune::engine::TuneParameters& params = {})
+{
+    std::vector<float> input(static_cast<std::size_t>(sampleRate * (times.back() + 0.01)));
+    std::uint32_t state = 42u;
+    double phase = 0.0;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto t = static_cast<double>(i) / sampleRate;
+        phase += 2.0 * std::numbers::pi * 440.0 * std::exp2(pitchCents(t) / 1200.0) / sampleRate;
+        state = state * 1664525u + 1013904223u;
+        input[i] = t >= gapStart && t < gapEnd
+            ? (static_cast<float>(state >> 8) / 8388608.0f - 1.0f) * noiseLevel
+            : 0.4f * static_cast<float>(std::sin(phase));
+    }
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    engine.setParameters(params);
+    std::vector<double> corrections;
+    float output = 0.0f;
+    for (std::size_t i = 0; i < input.size() && corrections.size() < times.size(); ++i) {
+        engine.process(&input[i], &output, 1);
+        if (static_cast<double>(i) / sampleRate >= times[corrections.size()])
+            corrections.push_back(1200.0 * std::log2(static_cast<double>(engine.currentRatio())));
+    }
+    FT_EXPECT_TRUE(corrections.size() == times.size());
+    return corrections;
+}
+
+// The correction of an off-pitch note must not reach across a pause into the
+// next, in-tune note.
+void testPauseReleasesHeldCorrection()
+{
+    const auto corrections = correctionsAt({ 0.45, 0.57, 0.59, 0.61, 0.65 },
+        [](double t) { return t < 0.52 ? -40.0 : 200.0; }, 0.50, 0.55, 0.0f);
+    FT_EXPECT_NEAR(corrections[0], 40.0, 2.0); // first note is corrected
+    for (std::size_t i = 1; i < corrections.size(); ++i)
+        FT_EXPECT_TRUE(std::abs(corrections[i]) < 8.0);
+}
+
+// Dropout right after a glide, with vibrato preserved: the held correction must
+// be one that was really applied, not a mix of the two notes' pitch data.
+void testDropoutAfterGlideWithPreservedVibrato()
+{
+    simplelivetune::engine::TuneParameters params;
+    params.vibratoAmount = 1.0f;
+    const auto glide = [](double t) { return 200.0 * std::clamp((t - 0.50) / 0.08, 0.0, 1.0); };
+    for (auto correction : correctionsAt({ 0.59, 0.61, 0.63, 0.65, 0.69 }, glide, 0.58, 0.59, 0.4f, params))
+        FT_EXPECT_TRUE(std::abs(correction) < 30.0);
+}
+
 // Sings an oscillation between two pitches (cents above A4) and returns the
 // interval left between them after correction. Steepness 1 is a rounded
 // movement, 10 is stepped.
@@ -568,6 +621,8 @@ int main()
     testToleranceDoesNotDoublePreservedVibrato();
     testVibratoStaysInPhaseThroughDropout();
     testNoteChangeDoesNotInheritCorrection();
+    testPauseReleasesHeldCorrection();
+    testDropoutAfterGlideWithPreservedVibrato();
     testTrillKeepsItsInterval();
     testDeepVibratoIsContinuousAcrossScaleNotes();
     testTuneTolerance();
