@@ -19,6 +19,9 @@ public:
     void reset();
 
     [[nodiscard]] float mapFrequency(float f0Hz);
+    // Semitones an oscillation around this pitch must swing to touch both
+    // neighbouring allowed notes (the one at or below and the one above).
+    [[nodiscard]] float swingToBothNeighbours(float midiNote) const;
     [[nodiscard]] float targetRatio(float f0Hz);
     [[nodiscard]] int lastMappedMidiNote() const { return heldMidiNote_; }
 
