@@ -19,9 +19,9 @@ public:
     void reset();
 
     [[nodiscard]] float mapFrequency(float f0Hz);
-    // Semitones an oscillation around this pitch must swing to touch both
-    // neighbouring allowed notes (the one at or below and the one above).
-    [[nodiscard]] float swingToBothNeighbours(float midiNote) const;
+    // How well an oscillation matches a trill between two allowed notes: 1 if
+    // it is centred between them and swings from one to the other, 0 if not.
+    [[nodiscard]] float trillLikelihood(float centreMidiNote, float depthSemitones) const;
     [[nodiscard]] float targetRatio(float f0Hz);
     [[nodiscard]] int lastMappedMidiNote() const { return heldMidiNote_; }
 
