@@ -79,7 +79,8 @@ void testZeroLatencyOnUnvoiced()
 
 // Sings 430 Hz with +/-40 cent 6 Hz vibrato. With vibrato preservation off
 // the output pitch should wobble much less than with it fully on.
-float measureOutputPitchSpread(float vibratoAmount, double vibratoHz = 6.0, float retuneTimeMs = 0.0f)
+float measureOutputPitchSpread(float vibratoAmount, double vibratoHz = 6.0, float retuneTimeMs = 0.0f,
+    float toleranceCents = 0.0f)
 {
     constexpr auto carrierHz = 430.0;
     constexpr auto vibratoDepthCents = 40.0;
@@ -99,6 +100,7 @@ float measureOutputPitchSpread(float vibratoAmount, double vibratoHz = 6.0, floa
     simplelivetune::engine::TuneParameters params;
     params.retuneTimeMs = retuneTimeMs;
     params.vibratoAmount = vibratoAmount;
+    params.toleranceCents = toleranceCents;
     engine.setParameters(params);
     engine.process(input.data(), output.data(), static_cast<int>(input.size()));
 
@@ -138,6 +140,53 @@ void testVibratoIsNotExaggerated()
         FT_EXPECT_TRUE(measureOutputPitchSpread(0.0f, vibratoHz, 100.0f) < 80.0f);
         FT_EXPECT_TRUE(measureOutputPitchSpread(1.0f, vibratoHz, defaults.retuneTimeMs) < 85.0f);
     }
+}
+
+// Preserved vibrato and the tolerance zone both leave movement alone; together
+// they must not add it twice.
+void testToleranceDoesNotDoublePreservedVibrato()
+{
+    for (auto vibratoAmount : { 0.5f, 1.0f })
+        FT_EXPECT_TRUE(measureOutputPitchSpread(vibratoAmount, 6.0, 20.0f, 50.0f) < 85.0f);
+}
+
+// A few ms of noise interrupt detection during steady vibrato. The correction
+// must stay in phase with the singer through and after the gap.
+void testVibratoStaysInPhaseThroughDropout()
+{
+    constexpr auto vibratoHz = 7.0;
+    constexpr auto depthCents = 40.0;
+    std::vector<float> input(static_cast<std::size_t>(sampleRate * 1.4));
+    double phase = 0.0;
+    const auto vibratoCents = [&](double t) { return depthCents * std::sin(2.0 * std::numbers::pi * vibratoHz * t); };
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto hz = 440.0 * std::exp2(vibratoCents(static_cast<double>(i) / sampleRate) / 1200.0);
+        phase += 2.0 * std::numbers::pi * hz / sampleRate;
+        input[i] = 0.4f * static_cast<float>(std::sin(phase));
+    }
+    std::uint32_t state = 42u;
+    const auto noiseStart = static_cast<std::size_t>(sampleRate * 1.0);
+    for (std::size_t i = noiseStart; i < noiseStart + 320; ++i) {
+        state = state * 1664525u + 1013904223u;
+        input[i] = (static_cast<float>(state >> 8) / 8388608.0f - 1.0f) * 0.4f;
+    }
+
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    simplelivetune::engine::TuneParameters params;
+    params.retuneTimeMs = 0.0f;
+    engine.setParameters(params);
+    std::vector<float> output(input.size());
+    auto maxResidualCents = 0.0;
+    for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
+        engine.process(input.data() + pos, output.data() + pos, 64);
+        const auto t = static_cast<double>(pos + 64) / sampleRate;
+        if (t > 0.95 && t < 1.15) {
+            const auto correction = 1200.0 * std::log2(static_cast<double>(engine.currentRatio()));
+            maxResidualCents = std::max(maxResidualCents, std::abs(vibratoCents(t) + correction));
+        }
+    }
+    FT_EXPECT_TRUE(maxResidualCents < 20.0);
 }
 
 // 430 Hz is ~-40 cents from A4. With a 10-cent tolerance the output should
@@ -391,6 +440,8 @@ int main()
     testZeroLatencyOnUnvoiced();
     testVibratoPreservation();
     testVibratoIsNotExaggerated();
+    testToleranceDoesNotDoublePreservedVibrato();
+    testVibratoStaysInPhaseThroughDropout();
     testTuneTolerance();
     testBlockSizeIndependence();
     testRepeatedUnchangedParametersPreserveOutput();

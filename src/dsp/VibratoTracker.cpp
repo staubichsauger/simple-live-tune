@@ -51,6 +51,15 @@ void VibratoTracker::seed(float cents)
     confidence_ = 0.0f;
 }
 
+void VibratoTracker::advance()
+{
+    const auto c = std::cos(angularRate_ * dt_);
+    const auto s = std::sin(angularRate_ * dt_);
+    const auto rotated = inPhase_ * c - quadrature_ * s;
+    quadrature_ = inPhase_ * s + quadrature_ * c;
+    inPhase_ = rotated;
+}
+
 void VibratoTracker::update(float cents)
 {
     if (!std::isfinite(cents))
@@ -60,12 +69,8 @@ void VibratoTracker::update(float cents)
         return;
     }
 
-    // Advance the oscillation one step, then correct it by the prediction error.
-    const auto c = std::cos(angularRate_ * dt_);
-    const auto s = std::sin(angularRate_ * dt_);
-    const auto rotated = inPhase_ * c - quadrature_ * s;
-    quadrature_ = inPhase_ * s + quadrature_ * c;
-    inPhase_ = rotated;
+    // Predict one step ahead, then correct by the prediction error.
+    advance();
 
     const auto error = cents - centreCents_ - inPhase_;
     centreCents_ += centreGain_ * error;

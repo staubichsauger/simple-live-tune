@@ -63,6 +63,7 @@ void TuneEngine::reset()
     analysisSamplesSinceDetection_ = 0;
     targetRatio_ = 1.0f;
     lastPitchHz_ = 0.0f;
+    correctionActive_ = false;
     vibratoTrackerActive_ = false;
     slowInputCents_ = 0.0f;
     previousMappedNote_ = -1;
@@ -100,6 +101,30 @@ void TuneEngine::setParameters(const TuneParameters& parameters)
         bypassMix_ = clean.bypass ? 1.0f : 0.0f;
     parameters_ = clean;
     parametersInitialized_ = true;
+}
+
+float TuneEngine::correctionRatio() const
+{
+    // Add the vibrato back as it will be once the correction takes effect:
+    // past the detection lag and the smoother's phase lag, scaled up by what
+    // the smoother will attenuate.
+    const auto retuneSeconds = parameters_.retuneTimeMs * 0.001f;
+    const auto smootherPhase = vibrato_.angularRate() * retuneSeconds;
+    const auto smootherLag = std::atan(smootherPhase) / vibrato_.angularRate();
+    const auto smootherGain = std::sqrt(1.0f + smootherPhase * smootherPhase);
+    const auto slowness = parameters_.retuneTimeMs / kVibratoHalfFlattenMs;
+    const auto predictedVibrato = vibrato_.confidence() * smootherGain / (1.0f + slowness * slowness)
+        * vibrato_.predictOffsetCents(detectionLagSeconds_ + smootherLag);
+    const auto pitchCents = steadyCents_ + predictedVibrato;
+
+    // Only pull the pitch to the edge of the tolerance zone; leave it untouched
+    // if it is already within +/- toleranceCents of the note. Preserved vibrato
+    // is excluded first so it is not counted twice.
+    const auto preservedVibrato = parameters_.vibratoAmount * (pitchCents - slowInputCents_);
+    const auto allowedDeviation = std::clamp(pitchCents - preservedVibrato - noteCents_,
+        -parameters_.toleranceCents, parameters_.toleranceCents);
+    const auto targetOutputCents = noteCents_ + allowedDeviation + preservedVibrato;
+    return std::exp2(std::clamp(targetOutputCents - pitchCents, -1200.0f, 1200.0f) / 1200.0f);
 }
 
 void TuneEngine::runControlHop()
@@ -144,31 +169,13 @@ void TuneEngine::runControlHop()
             }
             slowInputCents_ += vibratoAlpha_ * (steadyCents - slowInputCents_);
 
-            // Add the vibrato back as it will be once the correction takes
-            // effect: past the detection lag and the smoother's phase lag,
-            // scaled up by what the smoother will attenuate.
-            const auto retuneSeconds = parameters_.retuneTimeMs * 0.001f;
-            const auto smootherPhase = vibrato_.angularRate() * retuneSeconds;
-            const auto smootherLag = std::atan(smootherPhase) / vibrato_.angularRate();
-            const auto smootherGain = std::sqrt(1.0f + smootherPhase * smootherPhase);
-            const auto slowness = parameters_.retuneTimeMs / kVibratoHalfFlattenMs;
-            const auto predictedVibrato = vibratoTrust * smootherGain / (1.0f + slowness * slowness)
-                * vibrato_.predictOffsetCents(detectionLagSeconds_ + smootherLag);
-            const auto pitchCents = steadyCents + predictedVibrato;
-            const auto vibratoCents = pitchCents - slowInputCents_;
-
-            const auto noteCents = 1200.0f * std::log2(mappedHz / 440.0f);
-            // Only pull the pitch to the edge of the tolerance zone; leave it
-            // untouched if it is already within +/- toleranceCents of the note.
-            const auto deviationCents = pitchCents - noteCents;
-            const auto allowedDeviation = std::clamp(deviationCents,
-                -parameters_.toleranceCents, parameters_.toleranceCents);
-            const auto targetOutputCents = noteCents + allowedDeviation
-                + parameters_.vibratoAmount * vibratoCents;
-            const auto correctionCents = std::clamp(targetOutputCents - pitchCents, -1200.0f, 1200.0f);
-            targetRatio_ = std::exp2(correctionCents / 1200.0f);
+            steadyCents_ = steadyCents;
+            noteCents_ = 1200.0f * std::log2(mappedHz / 440.0f);
+            correctionActive_ = true;
+            targetRatio_ = correctionRatio();
         } else {
             targetRatio_ = 1.0f;
+            correctionActive_ = false;
             vibratoTrackerActive_ = false;
         }
     } else {
@@ -178,10 +185,15 @@ void TuneEngine::runControlHop()
         // then report silence so UIs can show gaps.
         if (unvoicedHops_ >= unvoicedHoldHops_)
             lastPitchHz_ = 0.0f;
-        // Keep the correction through short detection dropouts; releasing it
-        // and re-engaging a few ms later is audible as pitch wobble.
-        if (unvoicedHops_ >= correctionHoldHops_) {
+        // Keep the correction, and its predicted vibrato, going through short
+        // detection dropouts; releasing it and re-engaging a few ms later is
+        // audible as pitch wobble.
+        vibrato_.advance();
+        if (correctionActive_ && unvoicedHops_ < correctionHoldHops_) {
+            targetRatio_ = correctionRatio();
+        } else {
             targetRatio_ = 1.0f;
+            correctionActive_ = false;
             vibratoTrackerActive_ = false;
             vibrato_.reset();
         }
