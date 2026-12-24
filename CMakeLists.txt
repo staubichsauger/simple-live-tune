@@ -24,6 +24,7 @@ add_library(simplelivetune_dsp
     src/dsp/PitchShifter.cpp
     src/dsp/RatioSmoother.cpp
     src/dsp/ScaleMapper.cpp
+    src/dsp/VibratoTracker.cpp
     src/engine/TuneEngine.cpp
 )
 

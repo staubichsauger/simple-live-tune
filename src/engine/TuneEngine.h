@@ -6,6 +6,7 @@
 #include "dsp/RatioSmoother.h"
 #include "dsp/RingBuffer.h"
 #include "dsp/ScaleMapper.h"
+#include "dsp/VibratoTracker.h"
 
 #include <vector>
 
@@ -48,12 +49,14 @@ private:
     int hopCounter_ = 0;
     int analysisSamplesSinceDetection_ = 0;
     int detectorWindow_ = 512;
+    float detectionLagSeconds_ = 0.0f;
     TuneParameters parameters_;
     dsp::RingBuffer analysisRing_;
     std::vector<float> analysisWindow_;
     dsp::Downsampler downsampler_;
     dsp::PitchDetector detector_;
     dsp::ScaleMapper mapper_;
+    dsp::VibratoTracker vibrato_;
     dsp::RatioSmoother smoother_;
     dsp::PitchShifter shifter_;
     float targetRatio_ = 1.0f;

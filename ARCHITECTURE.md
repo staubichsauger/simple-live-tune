@@ -64,6 +64,7 @@ simple-live-tune/
 │   │   ├── Downsampler.{h,cpp}   # 48k → 12k polyphase decimator for analysis
 │   │   ├── PitchDetector.{h,cpp} # MPM/YIN, incremental, trailing window
 │   │   ├── ScaleMapper.{h,cpp}   # f0 → nearest allowed note → target ratio
+│   │   ├── VibratoTracker.{h,cpp} # tracks vibrato, predicts past detection lag
 │   │   ├── RatioSmoother.{h,cpp} # retune-speed one-pole in log-pitch domain
 │   │   └── PitchShifter.{h,cpp}  # delay-line shifter w/ period-sync jumps
 │   ├── engine/
@@ -102,6 +103,17 @@ simple-live-tune/
 - Output: target frequency = nearest allowed note (in cents/log domain).
 - Hysteresis of ~±60 cents around the current note to prevent flutter at
   note boundaries.
+
+### 3.2a VibratoTracker
+- A detected pitch describes the middle of a 40 ms trailing window, and the
+  retune smoother adds further lag. Correcting vibrato from it directly lands
+  up to ~90° late, which leaves 5 Hz vibrato unchanged and widens faster
+  vibrato.
+- An observer models the pitch as a slow centre plus one 4–8 Hz oscillation with
+  adaptive rate. The engine maps notes from the centre and corrects the
+  oscillation from its value extrapolated past both lags.
+- Confidence falls to 0 when the oscillation does not predict the input well;
+  the engine then uses the raw detected pitch.
 
 ### 3.3 RatioSmoother
 - Works in **log-pitch (cents)** domain: `smoothed += α * (target − smoothed)`.

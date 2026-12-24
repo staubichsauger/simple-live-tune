@@ -79,10 +79,9 @@ void testZeroLatencyOnUnvoiced()
 
 // Sings 430 Hz with +/-40 cent 6 Hz vibrato. With vibrato preservation off
 // the output pitch should wobble much less than with it fully on.
-float measureOutputPitchSpread(float vibratoAmount)
+float measureOutputPitchSpread(float vibratoAmount, double vibratoHz = 6.0, float retuneTimeMs = 0.0f)
 {
     constexpr auto carrierHz = 430.0;
-    constexpr auto vibratoHz = 6.0;
     constexpr auto vibratoDepthCents = 40.0;
 
     std::vector<float> input(static_cast<std::size_t>(sampleRate * 1.4));
@@ -98,7 +97,7 @@ float measureOutputPitchSpread(float vibratoAmount)
     simplelivetune::engine::TuneEngine engine;
     engine.prepare(sampleRate, 64);
     simplelivetune::engine::TuneParameters params;
-    params.retuneTimeMs = 0.0f;
+    params.retuneTimeMs = retuneTimeMs;
     params.vibratoAmount = vibratoAmount;
     engine.setParameters(params);
     engine.process(input.data(), output.data(), static_cast<int>(input.size()));
@@ -125,6 +124,20 @@ void testVibratoPreservation()
     const auto spreadFlattened = measureOutputPitchSpread(0.0f);
     const auto spreadPreserved = measureOutputPitchSpread(1.0f);
     FT_EXPECT_TRUE(spreadPreserved > spreadFlattened + 10.0f);
+}
+
+// The correction acts on a pitch reading that is ~20 ms old. Applied naively at
+// the default retune speed it leaves vibrato unchanged or makes it wider.
+void testVibratoIsNotExaggerated()
+{
+    simplelivetune::engine::TuneParameters defaults;
+    for (auto vibratoHz : { 5.0, 6.0, 7.0 }) {
+        // Input spread is 80 cents peak to peak, slightly less as measured
+        // through the 60 ms detection window.
+        FT_EXPECT_TRUE(measureOutputPitchSpread(0.0f, vibratoHz, defaults.retuneTimeMs) < 35.0f);
+        FT_EXPECT_TRUE(measureOutputPitchSpread(0.0f, vibratoHz, 100.0f) < 80.0f);
+        FT_EXPECT_TRUE(measureOutputPitchSpread(1.0f, vibratoHz, defaults.retuneTimeMs) < 85.0f);
+    }
 }
 
 // 430 Hz is ~-40 cents from A4. With a 10-cent tolerance the output should
@@ -377,6 +390,7 @@ int main()
     testCorrectionAndClicks();
     testZeroLatencyOnUnvoiced();
     testVibratoPreservation();
+    testVibratoIsNotExaggerated();
     testTuneTolerance();
     testBlockSizeIndependence();
     testRepeatedUnchangedParametersPreserveOutput();
