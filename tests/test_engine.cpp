@@ -280,10 +280,14 @@ void testDropoutAfterGlideWithPreservedVibrato()
 }
 
 // Sings an oscillation between two pitches (cents above A4) and returns the
-// smallest interval left between two consecutive notes after correction, so
-// that a single flattened note is not averaged away. Steepness 1 is a rounded
-// movement, 10 is stepped.
-double measureOscillationInterval(double lowerCents, double upperCents, double steepness,
+// smallest and largest interval left between two consecutive notes after
+// correction, so that a single wrong note is not averaged away. Steepness 1 is
+// a rounded movement, 10 is stepped.
+struct IntervalRange {
+    double smallest = 1.0e9;
+    double largest = -1.0e9;
+};
+IntervalRange measureOscillationInterval(double lowerCents, double upperCents, double steepness,
     const simplelivetune::engine::TuneParameters& params = {}, double rateHz = 5.0)
 {
     const auto inputCents = [&](double t) {
@@ -317,14 +321,16 @@ double measureOscillationInterval(double lowerCents, double upperCents, double s
     }
     // Skip the first second and a possibly incomplete last note. Even indices
     // are upper notes.
-    auto smallest = 1.0e9;
+    IntervalRange range;
     const auto first = static_cast<std::size_t>(std::ceil(2.0 * rateHz));
     const auto last = static_cast<std::size_t>(2.0 * rateHz * 2.9);
     for (auto n = first; n + 1 < last; ++n) {
         const auto step = notes[n].sum / notes[n].count - notes[n + 1].sum / notes[n + 1].count;
-        smallest = std::min(smallest, n % 2 == 0 ? step : -step);
+        const auto interval = n % 2 == 0 ? step : -step;
+        range.smallest = std::min(range.smallest, interval);
+        range.largest = std::max(range.largest, interval);
     }
-    return smallest;
+    return range;
 }
 
 // A trill is an oscillation between two notes, not vibrato around the pitch
@@ -334,7 +340,7 @@ void testTrillKeepsItsInterval()
     for (auto intervalCents : { 100.0, 200.0 })
         for (auto steepness : { 1.0, 10.0 })
             for (auto detuneCents : { -25.0, 0.0, 20.0, 25.0 })
-                FT_EXPECT_TRUE(measureOscillationInterval(detuneCents, detuneCents + intervalCents, steepness)
+                FT_EXPECT_TRUE(measureOscillationInterval(detuneCents, detuneCents + intervalCents, steepness).smallest
                     > 0.6 * intervalCents);
 
     // No note may be flattened at any speed, also while the tracker locks on.
@@ -343,14 +349,14 @@ void testTrillKeepsItsInterval()
             for (auto detuneCents : { -20.0, 0.0, 20.0 })
                 for (auto rateHz : { 4.5, 5.5, 6.5, 7.5, 8.5 })
                     FT_EXPECT_TRUE(measureOscillationInterval(
-                        detuneCents, detuneCents + intervalCents, steepness, {}, rateHz) > 0.75 * intervalCents);
+                        detuneCents, detuneCents + intervalCents, steepness, {}, rateHz).smallest > 0.75 * intervalCents);
 
     // Stepped trills also survive when both notes are off towards each other.
     for (auto intervalCents : { 200.0, 300.0 })
         for (auto squeezeCents : { 15.0, 20.0 })
             for (auto rateHz : { 4.5, 5.0, 5.5, 6.0, 6.5 })
                 FT_EXPECT_TRUE(measureOscillationInterval(
-                    squeezeCents, intervalCents - squeezeCents, 10.0, {}, rateHz) > 0.6 * intervalCents);
+                    squeezeCents, intervalCents - squeezeCents, 10.0, {}, rateHz).smallest > 0.6 * intervalCents);
 }
 
 // Deep vibrato around a scale note with unequal neighbours (E: D below, F above)
@@ -360,9 +366,71 @@ void testDeepVibratoIsContinuousAcrossScaleNotes()
     simplelivetune::engine::TuneParameters params;
     params.scale = simplelivetune::dsp::ScaleType::Major;
     for (auto noteCents : { 200.0, 700.0 }) // B4 and E5 in C major
-        for (auto offsetCents : { -15.0, -0.4, 0.4, 15.0 })
-            FT_EXPECT_TRUE(measureOscillationInterval(
-                noteCents + offsetCents - 90.0, noteCents + offsetCents + 90.0, 1.0, params) < 80.0);
+        for (auto offsetCents : { -15.0, -0.4, 0.4, 15.0 }) {
+            const auto interval = measureOscillationInterval(
+                noteCents + offsetCents - 90.0, noteCents + offsetCents + 90.0, 1.0, params);
+            FT_EXPECT_TRUE(interval.largest < 80.0);
+            FT_EXPECT_TRUE(interval.smallest > -80.0);
+        }
+}
+
+// Vibrato that starts by swinging past the midpoint to the next note must still
+// settle on the note nearest to its centre, wherever in its cycle it starts.
+void testVibratoNoteDoesNotDependOnStartingPhase()
+{
+    for (auto centreCents : { -45.0, 45.0 }) {
+        for (int eighth = 0; eighth < 8; ++eighth) {
+            std::vector<float> input(static_cast<std::size_t>(sampleRate * 2.0));
+            double phase = 0.0;
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                const auto t = static_cast<double>(i) / sampleRate;
+                const auto cents = centreCents
+                    + 25.0 * std::sin(2.0 * std::numbers::pi * (6.0 * t + static_cast<double>(eighth) / 8.0));
+                phase += 2.0 * std::numbers::pi * 440.0 * std::exp2(cents / 1200.0) / sampleRate;
+                input[i] = 0.4f * static_cast<float>(std::sin(phase));
+            }
+            simplelivetune::engine::TuneEngine engine;
+            engine.prepare(sampleRate, 64);
+            std::vector<float> output(input.size());
+            for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
+                engine.process(input.data() + pos, output.data() + pos, 64);
+                if (pos > static_cast<std::size_t>(sampleRate))
+                    FT_EXPECT_TRUE(engine.lastTargetMidiNote() == 69);
+            }
+        }
+    }
+}
+
+// An engine that never received parameters must behave like one that was given
+// the defaults.
+void testDefaultParametersApplyWithoutSetParameters()
+{
+    std::vector<float> input = makeSine(430.0f, 0.5, 0.4f);
+    input.insert(input.end(), static_cast<std::size_t>(sampleRate * 0.05), 0.0f);
+    const auto next = makeSine(440.0f, 0.3, 0.4f);
+    input.insert(input.end(), next.begin(), next.end());
+
+    std::vector<float> implicitOutput(input.size());
+    std::vector<float> explicitOutput(input.size());
+    simplelivetune::engine::TuneEngine implicitDefaults;
+    implicitDefaults.prepare(sampleRate, 64);
+    implicitDefaults.process(input.data(), implicitOutput.data(), static_cast<int>(input.size()));
+    simplelivetune::engine::TuneEngine explicitDefaults;
+    explicitDefaults.prepare(sampleRate, 64);
+    explicitDefaults.setParameters({});
+    explicitDefaults.process(input.data(), explicitOutput.data(), static_cast<int>(input.size()));
+    FT_EXPECT_TRUE(implicitOutput == explicitOutput);
+
+    // The first parameters apply at once: no fade into an initial bypass.
+    simplelivetune::engine::TuneEngine bypassed;
+    bypassed.prepare(sampleRate, 64);
+    simplelivetune::engine::TuneParameters params;
+    params.bypass = true;
+    bypassed.setParameters(params);
+    std::vector<float> bypassedOutput(input.size());
+    bypassed.process(input.data(), bypassedOutput.data(), static_cast<int>(input.size()));
+    for (std::size_t i = 0; i < input.size(); ++i)
+        FT_EXPECT_NEAR(bypassedOutput[i], input[i], 1.0e-6f);
 }
 
 // 430 Hz is ~-40 cents from A4. With a 10-cent tolerance the output should
@@ -644,6 +712,8 @@ int main()
     testDropoutAfterGlideWithPreservedVibrato();
     testTrillKeepsItsInterval();
     testDeepVibratoIsContinuousAcrossScaleNotes();
+    testVibratoNoteDoesNotDependOnStartingPhase();
+    testDefaultParametersApplyWithoutSetParameters();
     testTuneTolerance();
     testBlockSizeIndependence();
     testRepeatedUnchangedParametersPreserveOutput();

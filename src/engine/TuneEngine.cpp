@@ -28,6 +28,10 @@ constexpr auto kSmoothShape = 0.57f; // a sine measures 0.44-0.56 in the window
 constexpr auto kSteppedShape = 0.64f;
 constexpr auto kSteppedMinDepthCents = 30.0f;
 constexpr auto kSteppedFullDepthCents = 40.0f;
+// Vibrato trust at which its centre is known, and at which it is lost again.
+constexpr auto kLockedOnTrust = 0.9f;
+constexpr auto kLockLostTrust = 0.5f;
+constexpr auto kMaxCentreErrorCents = 10.0f; // of the tracker when it locks on
 constexpr auto kAnalysisFilterLagSeconds = 0.0005;
 }
 
@@ -53,6 +57,7 @@ void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     vibratoAlpha_ = static_cast<float>(1.0 - std::exp(-2.0 * std::numbers::pi * kVibratoTrackerCutoffHz / hopRate));
     vibrato_.prepare(hopRate);
     pitchRange_.prepare(hopRate, kTrillWindowSeconds);
+    recentNoteHops_ = std::max(1, static_cast<int>(std::lround(kTrillWindowSeconds * hopRate)));
     // A detected pitch describes the middle of its trailing window.
     detectionLagSeconds_ = static_cast<float>(
         0.5 * static_cast<double>(detectorWindow_) / analysisSampleRate_ + kAnalysisFilterLagSeconds);
@@ -63,8 +68,9 @@ void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     parametersInitialized_ = false;
     prepared_ = true;
     reset();
-    if (hadParameters)
-        setParameters(parameters_);
+    setParameters(parameters_);
+    // The caller's first parameters still apply at once, without a bypass fade.
+    parametersInitialized_ = hadParameters;
 }
 
 void TuneEngine::reset()
@@ -85,6 +91,7 @@ void TuneEngine::reset()
     recentReadings_ = 0;
     slowInputCents_ = 0.0f;
     previousMappedNote_ = -1;
+    noteAgeHops_ = 0;
     unvoicedHops_ = 0;
     bypassMix_ = parameters_.bypass ? 1.0f : 0.0f;
 }
@@ -132,7 +139,7 @@ float TuneEngine::vibratoTrust() const
     // the tracker's own estimate is unreliable while it is locking on.
     if (pitchRange_.empty())
         return 0.0f;
-    const auto centreCents = 0.5f * (pitchRange_.low() + pitchRange_.high());
+    const auto centreCents = pitchRange_.middle();
     // The detector averages over its window, which makes fast movement read
     // shallower than it is. (The cap only matters below ~6 kHz sample rate.)
     const auto halfWindowPhase = std::min(0.5f * std::numbers::pi_v<float>, 0.5f * vibrato_.angularRate()
@@ -178,6 +185,7 @@ void TuneEngine::releaseCorrection()
     vibratoTargetRatio_ = 1.0f;
     correctionActive_ = false;
     vibratoTrust_ = 0.0f;
+    vibratoLockedOn_ = false;
     vibratoTrackerActive_ = false;
 }
 
@@ -229,6 +237,20 @@ void TuneEngine::runControlHop()
         // the detected pitch.
         vibratoTrust_ = vibratoTrust();
         const auto steadyCents = inputCents - vibratoTrust_ * vibrato_.offsetCents();
+        if (noteAgeHops_ < recentNoteHops_)
+            ++noteAgeHops_;
+        if (vibratoTrust_ < kLockLostTrust) {
+            vibratoLockedOn_ = false;
+        } else if (!vibratoLockedOn_ && vibratoTrust_ >= kLockedOnTrust) {
+            vibratoLockedOn_ = true;
+            // Until now each swing could change the note. If one just did,
+            // choose again by the centre rather than keep a chance result. The
+            // middle of the range is more exact than the new tracker centre,
+            // but wrong if the range includes a slide into the note.
+            if (noteAgeHops_ < recentNoteHops_)
+                mapper_.chooseNearest(std::clamp(pitchRange_.middle(),
+                    steadyCents - kMaxCentreErrorCents, steadyCents + kMaxCentreErrorCents));
+        }
         const auto mappedHz = mapper_.mapFrequency(440.0f * std::exp2(steadyCents / 1200.0f));
         if (mappedHz > 0.0f) {
             const auto mappedNote = mapper_.lastMappedMidiNote();
@@ -239,6 +261,7 @@ void TuneEngine::runControlHop()
                 slowInputCents_ = steadyCents;
                 vibratoTrackerActive_ = true;
                 previousMappedNote_ = mappedNote;
+                noteAgeHops_ = 0;
             } else if (!vibratoTrackerActive_) {
                 slowInputCents_ = steadyCents;
                 vibratoTrackerActive_ = true;

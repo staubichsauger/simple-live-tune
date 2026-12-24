@@ -94,6 +94,12 @@ float ScaleMapper::mapFrequency(float f0Hz)
     return midiToHz(nearest);
 }
 
+void ScaleMapper::chooseNearest(float centsFromA4)
+{
+    reset();
+    static_cast<void>(mapFrequency(440.0f * std::exp2(centsFromA4 / 1200.0f)));
+}
+
 float ScaleMapper::trillLikelihood(float centreMidiNote, float depthSemitones) const
 {
     // Tolerances leave room for off-pitch singing and overshoot. The lower depth

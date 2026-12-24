@@ -73,19 +73,22 @@ private:
     float lastPitchHz_ = 0.0f;
     bool correctionActive_ = false;
     float vibratoTrust_ = 0.0f;
+    bool vibratoLockedOn_ = false;
     // Last correction made while the pitch was not moving fast; this is what
     // bridges detection dropouts.
     static constexpr int kSettledReadings = 8;
     std::array<float, kSettledReadings> recentSteadyCents_ {};
     int recentReadings_ = 0;
     float settledRatio_ = 1.0f;
-    float gateRms_ = 0.0f;
+    float gateRms_ = 0.0f; // set from parameters_ in prepare()
     // Vibrato preservation: slow tracker of the input pitch (in cents); the
     // fast remainder is the vibrato that vibratoAmount adds back.
     bool vibratoTrackerActive_ = false;
     float slowInputCents_ = 0.0f;
     float vibratoAlpha_ = 0.0125f;
     int previousMappedNote_ = -1;
+    int noteAgeHops_ = 0; // counts up to recentNoteHops_
+    int recentNoteHops_ = 188;
     int unvoicedHops_ = 0;
     int unvoicedHoldHops_ = 30;
     int correctionHoldHops_ = 34;
