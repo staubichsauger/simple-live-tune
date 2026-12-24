@@ -89,7 +89,8 @@ simple-live-tune/
   **Hop**: 64 samples at audio rate.
 - **Outputs**: `f0` (Hz), `confidence` (NSDF peak clarity 0–1), `voiced` flag.
 - **Unvoiced handling**: below confidence threshold (breaths, consonants,
-  silence) → no correction; smoother drifts ratio back toward 1.0.
+  silence) → the last correction is held for 60 ms to bridge short detection
+  dropouts, then the smoother drifts the ratio back toward 1.0.
 - The first complete window initializes the NSDF correlation cache. Subsequent
   overlapping windows update it by removing the outgoing hop and adding the
   incoming hop, reducing recurring work from `O(window × maxLag)` to

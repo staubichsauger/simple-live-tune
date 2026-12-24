@@ -9,6 +9,7 @@ namespace simplelivetune::engine {
 namespace {
 constexpr auto kVibratoTrackerCutoffHz = 1.5;
 constexpr auto kUnvoicedHoldSeconds = 0.040;
+constexpr auto kCorrectionHoldSeconds = 0.060;
 constexpr auto kBypassFadeSeconds = 0.008;
 }
 
@@ -31,6 +32,7 @@ void TuneEngine::prepare(double sampleRate, int /*maxBlockSize*/)
     const auto hopRate = sampleRate_ / static_cast<double>(hopSize_);
     vibratoAlpha_ = static_cast<float>(1.0 - std::exp(-2.0 * std::numbers::pi * kVibratoTrackerCutoffHz / hopRate));
     unvoicedHoldHops_ = std::max(1, static_cast<int>(std::lround(kUnvoicedHoldSeconds * hopRate)));
+    correctionHoldHops_ = std::max(1, static_cast<int>(std::lround(kCorrectionHoldSeconds * hopRate)));
     bypassStep_ = 1.0f / std::max(1.0f, static_cast<float>(sampleRate_ * kBypassFadeSeconds));
     const auto hadParameters = parametersInitialized_;
     parametersInitialized_ = false;
@@ -142,14 +144,18 @@ void TuneEngine::runControlHop()
             vibratoTrackerActive_ = false;
         }
     } else {
-        targetRatio_ = 1.0f;
-        vibratoTrackerActive_ = false;
+        if (unvoicedHops_ < std::max(unvoicedHoldHops_, correctionHoldHops_))
+            ++unvoicedHops_;
         // Hold the last pitch briefly (display continuity across consonants),
         // then report silence so UIs can show gaps.
-        if (unvoicedHops_ < unvoicedHoldHops_)
-            ++unvoicedHops_;
         if (unvoicedHops_ >= unvoicedHoldHops_)
             lastPitchHz_ = 0.0f;
+        // Keep the correction through short detection dropouts; releasing it
+        // and re-engaging a few ms later is audible as pitch wobble.
+        if (unvoicedHops_ >= correctionHoldHops_) {
+            targetRatio_ = 1.0f;
+            vibratoTrackerActive_ = false;
+        }
     }
 }
 
