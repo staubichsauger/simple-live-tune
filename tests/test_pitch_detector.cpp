@@ -124,8 +124,9 @@ void testTopRangeBoundaryPeak()
     FT_EXPECT_TRUE(result.voiced);
     FT_EXPECT_NEAR(centsBetween(result.f0Hz, 1000.0f), 0.0f, 10.0f);
 
-    // A weaker sub-threshold boundary harmonic (980 Hz) must not mask a valid
-    // fundamental (490 Hz) that passes the 0.95 confidence threshold.
+    // Dominant 980 Hz tone over a weak 490 Hz component: the first peak misses
+    // the 0.95 gate. From one frame this is indistinguishable from an uneven
+    // 980 Hz voice, so the detector must abstain rather than guess the octave.
     std::vector<float> harmonic(windowSize);
     for (int i = 0; i < windowSize; ++i) {
         const auto t = static_cast<double>(i) / sampleRate;
@@ -135,8 +136,7 @@ void testTopRangeBoundaryPeak()
     detector.reset();
     detector.setConfidenceThreshold(0.95f);
     const auto harmonicResult = detector.detect(harmonic.data(), windowSize);
-    FT_EXPECT_TRUE(harmonicResult.voiced);
-    FT_EXPECT_NEAR(centsBetween(harmonicResult.f0Hz, 490.0f), 0.0f, 15.0f);
+    FT_EXPECT_TRUE(!harmonicResult.voiced);
 
     // A 960 Hz tone with strong harmonics has non-integer lag (12.5 at 12 kHz):
     // its sampled peak (~0.897) is below both the 0.93 relative cutoff and 0.95
@@ -153,6 +153,31 @@ void testTopRangeBoundaryPeak()
     const auto highResult = detector.detect(highHarmonic.data(), windowSize);
     FT_EXPECT_TRUE(highResult.voiced);
     FT_EXPECT_NEAR(centsBetween(highResult.f0Hz, 960.0f), 0.0f, 20.0f);
+}
+
+void testLowConfidencePeakDoesNotFallThroughToSubharmonic()
+{
+    // A 220 Hz voice whose alternate cycles differ slightly (weak 110 Hz
+    // component): the true-period peak is ~0.94 clear, the double-period peak
+    // ~1.0. Failing the gate must mean "unvoiced", never "an octave lower".
+    constexpr auto sampleRate = 12000.0;
+    constexpr auto windowSize = 480;
+    std::vector<float> signal(windowSize);
+    for (int i = 0; i < windowSize; ++i) {
+        const auto t = static_cast<double>(i) / sampleRate;
+        signal[static_cast<std::size_t>(i)] = 0.4f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 220.0 * t)
+            + 0.176 * std::sin(2.0 * std::numbers::pi * 110.0 * t));
+    }
+
+    simplelivetune::dsp::PitchDetector detector;
+    detector.prepare(sampleRate, 70.0f, 1000.0f, windowSize);
+    detector.setConfidenceThreshold(0.95f);
+    FT_EXPECT_TRUE(!detector.detect(signal.data(), windowSize).voiced);
+
+    detector.setConfidenceThreshold(0.90f);
+    const auto result = detector.detect(signal.data(), windowSize);
+    FT_EXPECT_TRUE(result.voiced);
+    FT_EXPECT_NEAR(centsBetween(result.f0Hz, 220.0f), 0.0f, 20.0f);
 }
 }
 
@@ -191,4 +216,5 @@ int main()
     testIncrementalLongRunDrift();
     testNonFiniteRecovery();
     testTopRangeBoundaryPeak();
+    testLowConfidencePeakDoesNotFallThroughToSubharmonic();
 }
