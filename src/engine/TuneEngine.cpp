@@ -9,7 +9,7 @@ namespace simplelivetune::engine {
 namespace {
 constexpr auto kVibratoTrackerCutoffHz = 1.5;
 constexpr auto kUnvoicedHoldSeconds = 0.040;
-constexpr auto kCorrectionHoldSeconds = 0.060;
+constexpr auto kCorrectionHoldSeconds = 0.045;
 constexpr auto kBypassFadeSeconds = 0.008;
 // Retune time at which half of a tracked vibrato is still flattened; slower
 // settings progressively leave it to the singer.
@@ -19,6 +19,8 @@ constexpr auto kVibratoHalfFlattenMs = 40.0f;
 constexpr auto kVibratoSmoothingMs = 3.0f;
 // Pitch change over kSettledReadings (~11 ms) that still counts as settled.
 constexpr auto kSettledChangeCents = 15.0f;
+// Input below the gate for this long is a pause, not a detection dropout.
+constexpr auto kSilenceSeconds = 0.008;
 constexpr auto kAnalysisFilterLagSeconds = 0.0005;
 }
 
@@ -96,8 +98,10 @@ void TuneEngine::setParameters(const TuneParameters& parameters)
         mapper_.setScale(clean.scale);
     if (force || clean.confidenceThreshold != parameters_.confidenceThreshold)
         detector_.setConfidenceThreshold(clean.confidenceThreshold);
-    if (force || clean.gateDb != parameters_.gateDb)
-        detector_.setMinimumRmsLevel(std::pow(10.0f, clean.gateDb / 20.0f));
+    if (force || clean.gateDb != parameters_.gateDb) {
+        gateRms_ = std::pow(10.0f, clean.gateDb / 20.0f);
+        detector_.setMinimumRmsLevel(gateRms_);
+    }
     if (force || clean.retuneTimeMs != parameters_.retuneTimeMs)
         smoother_.setRetuneTimeMs(clean.retuneTimeMs);
     if (force || clean.noteTransitionMs != parameters_.noteTransitionMs)
@@ -126,7 +130,7 @@ float TuneEngine::vibratoTrust() const
         * (1.0f - mapper_.trillLikelihood(centreMidi, depthCents / 100.0f));
 }
 
-void TuneEngine::updateCorrection()
+void TuneEngine::updateCorrection(float steadyCents, float noteCents)
 {
     // Vibrato as it will be once its correction takes effect, reduced for slow
     // retune settings.
@@ -134,20 +138,21 @@ void TuneEngine::updateCorrection()
     const auto predictedVibrato = vibratoTrust_ / (1.0f + slowness * slowness)
         * vibrato_.predictOffsetCents(detectionLagSeconds_ + kVibratoSmoothingMs * 0.001f);
 
-    const auto correctionFor = [this](float pitchCents) {
+    const auto correctionFor = [this, noteCents](float pitchCents) {
         // Only pull the pitch to the edge of the tolerance zone; leave it
         // untouched if it is already within +/- toleranceCents of the note.
         // Preserved vibrato is excluded first so it is not counted twice.
         const auto preservedVibrato = parameters_.vibratoAmount * (pitchCents - slowInputCents_);
-        const auto allowedDeviation = std::clamp(pitchCents - preservedVibrato - noteCents_,
+        const auto allowedDeviation = std::clamp(pitchCents - preservedVibrato - noteCents,
             -parameters_.toleranceCents, parameters_.toleranceCents);
-        const auto targetOutputCents = noteCents_ + allowedDeviation + preservedVibrato;
+        const auto targetOutputCents = noteCents + allowedDeviation + preservedVibrato;
         return std::clamp(targetOutputCents - pitchCents, -1200.0f, 1200.0f);
     };
-    const auto steadyCorrection = correctionFor(steadyCents_);
-    const auto fullCorrection = correctionFor(steadyCents_ + predictedVibrato);
+    const auto steadyCorrection = correctionFor(steadyCents);
+    const auto fullCorrection = correctionFor(steadyCents + predictedVibrato);
     targetRatio_ = std::exp2(steadyCorrection / 1200.0f);
     vibratoTargetRatio_ = std::exp2((fullCorrection - steadyCorrection) / 1200.0f);
+    correctionActive_ = true;
 }
 
 void TuneEngine::releaseCorrection()
@@ -159,15 +164,23 @@ void TuneEngine::releaseCorrection()
     vibratoTrackerActive_ = false;
 }
 
-void TuneEngine::rememberSettledCorrection()
+bool TuneEngine::inputFellSilent() const
+{
+    const auto count = std::min(analysisWindow_.size(),
+        static_cast<std::size_t>(std::max(1.0, analysisSampleRate_ * kSilenceSeconds)));
+    auto energy = 0.0f;
+    for (auto i = analysisWindow_.size() - count; i < analysisWindow_.size(); ++i)
+        energy += analysisWindow_[i] * analysisWindow_[i];
+    return energy < gateRms_ * gateRms_ * static_cast<float>(count);
+}
+
+void TuneEngine::rememberSettledCorrection(float steadyCents)
 {
     // Just before detection is lost, readings often slide towards a new note.
     auto& oldest = recentSteadyCents_[static_cast<std::size_t>(recentReadings_ % kSettledReadings)];
-    if (recentReadings_ < kSettledReadings || std::abs(steadyCents_ - oldest) < kSettledChangeCents) {
-        settledSteadyCents_ = steadyCents_;
-        settledNoteCents_ = noteCents_;
-    }
-    oldest = steadyCents_;
+    if (recentReadings_ < kSettledReadings || std::abs(steadyCents - oldest) < kSettledChangeCents)
+        settledRatio_ = targetRatio_;
+    oldest = steadyCents;
     // Keep the counter bounded without changing its phase.
     if (++recentReadings_ >= 2 * kSettledReadings)
         recentReadings_ -= kSettledReadings;
@@ -214,11 +227,8 @@ void TuneEngine::runControlHop()
             }
             slowInputCents_ += vibratoAlpha_ * (steadyCents - slowInputCents_);
 
-            steadyCents_ = steadyCents;
-            noteCents_ = 1200.0f * std::log2(mappedHz / 440.0f);
-            correctionActive_ = true;
-            rememberSettledCorrection();
-            updateCorrection();
+            updateCorrection(steadyCents, 1200.0f * std::log2(mappedHz / 440.0f));
+            rememberSettledCorrection(steadyCents);
         } else {
             releaseCorrection();
         }
@@ -232,14 +242,13 @@ void TuneEngine::runControlHop()
         // Hold the last settled correction through short detection dropouts;
         // releasing it and re-engaging a few ms later is audible as pitch
         // wobble. Vibrato is not extended into the gap, which may be the start
-        // of another note, but keeps its phase in case it continues.
+        // of another note, but keeps its phase in case it continues. A pause
+        // releases the correction at once: what follows is a new note.
         vibrato_.advance();
         recentReadings_ = 0;
-        if (correctionActive_ && unvoicedHops_ < correctionHoldHops_) {
-            steadyCents_ = settledSteadyCents_;
-            noteCents_ = settledNoteCents_;
-            vibratoTrust_ = 0.0f;
-            updateCorrection();
+        if (correctionActive_ && unvoicedHops_ < correctionHoldHops_ && !inputFellSilent()) {
+            targetRatio_ = settledRatio_;
+            vibratoTargetRatio_ = 1.0f;
         } else {
             releaseCorrection();
             vibrato_.reset();

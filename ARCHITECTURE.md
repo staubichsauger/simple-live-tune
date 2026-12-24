@@ -91,8 +91,8 @@ simple-live-tune/
 - **Outputs**: `f0` (Hz), `confidence` (NSDF peak clarity 0–1), `voiced` flag.
 - **Unvoiced handling**: below confidence threshold (breaths, consonants,
   silence) → the last settled correction (without its vibrato part) is held
-  for up to 60 ms to bridge short detection dropouts, then the smoother drifts
-  the ratio back toward 1.0.
+  for up to 45 ms to bridge short detection dropouts, then the smoother drifts
+  the ratio back toward 1.0. Input falling below the gate ends the hold at once.
 - The first complete window initializes the NSDF correlation cache. Subsequent
   overlapping windows update it by removing the outgoing hop and adding the
   incoming hop, reducing recurring work from `O(window × maxLag)` to
