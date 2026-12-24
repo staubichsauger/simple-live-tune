@@ -189,6 +189,52 @@ void testVibratoStaysInPhaseThroughDropout()
     FT_EXPECT_TRUE(maxResidualCents < 20.0);
 }
 
+// A trill is an oscillation between two notes, not vibrato around the pitch
+// halfway between them, so its interval must survive.
+void testTrillKeepsItsInterval()
+{
+    constexpr auto trillHz = 5.0;
+    for (auto intervalCents : { 100.0, 200.0 }) {
+        for (auto steepness : { 1.0, 10.0 }) { // rounded and stepped trills
+            const auto trillCents = [&](double t) {
+                return 0.5 * intervalCents
+                    * (1.0 + std::tanh(steepness * std::sin(2.0 * std::numbers::pi * trillHz * t)) / std::tanh(steepness));
+            };
+            std::vector<float> input(static_cast<std::size_t>(sampleRate * 3.0));
+            double phase = 0.0;
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                phase += 2.0 * std::numbers::pi * 440.0 * std::exp2(trillCents(static_cast<double>(i) / sampleRate) / 1200.0) / sampleRate;
+                input[i] = 0.4f * static_cast<float>(std::sin(phase));
+            }
+
+            simplelivetune::engine::TuneEngine engine;
+            engine.prepare(sampleRate, 64);
+            engine.setParameters({});
+            std::vector<float> output(input.size());
+            // Average corrected pitch around the middle of each upper and lower note.
+            double upperSum = 0.0, lowerSum = 0.0;
+            int upperCount = 0, lowerCount = 0;
+            for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
+                engine.process(input.data() + pos, output.data() + pos, 64);
+                const auto t = static_cast<double>(pos + 64) / sampleRate;
+                if (t < 1.0)
+                    continue;
+                const auto cents = trillCents(t) + 1200.0 * std::log2(static_cast<double>(engine.currentRatio()));
+                const auto cycle = t * trillHz - std::floor(t * trillHz);
+                if (std::abs(cycle - 0.25) < 0.05) {
+                    upperSum += cents;
+                    ++upperCount;
+                } else if (std::abs(cycle - 0.75) < 0.05) {
+                    lowerSum += cents;
+                    ++lowerCount;
+                }
+            }
+            FT_EXPECT_TRUE(upperCount > 0 && lowerCount > 0);
+            FT_EXPECT_TRUE(upperSum / upperCount - lowerSum / lowerCount > 0.6 * intervalCents);
+        }
+    }
+}
+
 // 430 Hz is ~-40 cents from A4. With a 10-cent tolerance the output should
 // land at the tolerance edge (-10 ct), and with a 50-cent tolerance the
 // input is inside the zone and must pass through untouched.
@@ -463,6 +509,7 @@ int main()
     testVibratoIsNotExaggerated();
     testToleranceDoesNotDoublePreservedVibrato();
     testVibratoStaysInPhaseThroughDropout();
+    testTrillKeepsItsInterval();
     testTuneTolerance();
     testBlockSizeIndependence();
     testRepeatedUnchangedParametersPreserveOutput();

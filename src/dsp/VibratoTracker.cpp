@@ -90,10 +90,15 @@ void VibratoTracker::update(float cents)
     const auto errorRatio = std::sqrt(2.0f * meanSquareError_ / (meanSquareDepth_ + 1.0e-3f));
     const auto regularity = std::clamp(
         (kRejectedErrorRatio - errorRatio) / (kRejectedErrorRatio - kTrustedErrorRatio), 0.0f, 1.0f);
-    const auto depth = std::clamp(std::sqrt(meanSquareDepth_) / kMinDepthCents - 1.0f, 0.0f, 1.0f);
+    const auto depth = std::clamp(depthCents() / kMinDepthCents - 1.0f, 0.0f, 1.0f);
     // Pinned at the lower limit means the movement is slower than vibrato.
     const auto inRange = std::clamp((angularRate_ - kMinRate) / kRateFadeWidth, 0.0f, 1.0f);
     confidence_ = regularity * depth * inRange;
+}
+
+float VibratoTracker::depthCents() const
+{
+    return std::sqrt(meanSquareDepth_);
 }
 
 float VibratoTracker::predictOffsetCents(float secondsAhead) const

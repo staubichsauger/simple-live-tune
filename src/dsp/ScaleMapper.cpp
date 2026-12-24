@@ -86,6 +86,18 @@ float ScaleMapper::mapFrequency(float f0Hz)
     return midiToHz(nearest);
 }
 
+float ScaleMapper::swingToBothNeighbours(float midiNote) const
+{
+    const auto base = static_cast<int>(std::floor(midiNote));
+    auto below = base;
+    while (below > base - 12 && !isAllowedMidi(below))
+        --below;
+    auto above = base + 1;
+    while (above < base + 12 && !isAllowedMidi(above))
+        ++above;
+    return std::max(midiNote - static_cast<float>(below), static_cast<float>(above) - midiNote);
+}
+
 float ScaleMapper::targetRatio(float f0Hz)
 {
     const auto target = mapFrequency(f0Hz);

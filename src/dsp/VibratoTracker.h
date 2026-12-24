@@ -15,11 +15,12 @@ public:
     // Coast one step without a reading, so the phase stays right across
     // detection dropouts.
     void advance();
-    // Move the centre on a note change while keeping the vibrato phase.
-    void recentre(float cents) { centreCents_ = cents; }
 
     // 0 = no regular vibrato present, 1 = fully locked on.
     [[nodiscard]] float confidence() const { return confidence_; }
+    [[nodiscard]] float centreCents() const { return centreCents_; }
+    // Smoothed peak deviation from the centre.
+    [[nodiscard]] float depthCents() const;
     // Vibrato offset from the centre at the latest reading.
     [[nodiscard]] float offsetCents() const { return inPhase_; }
     // Vibrato offset extrapolated secondsAhead past the latest reading.

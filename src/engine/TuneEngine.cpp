@@ -14,6 +14,10 @@ constexpr auto kBypassFadeSeconds = 0.008;
 // Retune time at which half of a tracked vibrato is still flattened; slower
 // settings progressively leave it to the singer.
 constexpr auto kVibratoHalfFlattenMs = 40.0f;
+// Oscillation depth relative to the swing that touches both neighbouring notes:
+// vibrato below the first bound, a trill above the second.
+constexpr auto kVibratoMaxSwing = 0.70f;
+constexpr auto kTrillMinSwing = 0.82f;
 constexpr auto kAnalysisFilterLagSeconds = 0.0005;
 }
 
@@ -64,6 +68,7 @@ void TuneEngine::reset()
     targetRatio_ = 1.0f;
     lastPitchHz_ = 0.0f;
     correctionActive_ = false;
+    vibratoTrust_ = 0.0f;
     vibratoTrackerActive_ = false;
     slowInputCents_ = 0.0f;
     previousMappedNote_ = -1;
@@ -103,6 +108,16 @@ void TuneEngine::setParameters(const TuneParameters& parameters)
     parametersInitialized_ = true;
 }
 
+float TuneEngine::vibratoTrust() const
+{
+    // An oscillation that reaches the allowed notes on both sides of its centre
+    // is a trill; treating it as vibrato would flatten it to a note in between.
+    const auto centreMidi = 69.0f + vibrato_.centreCents() / 100.0f;
+    const auto swing = vibrato_.depthCents() / (100.0f * mapper_.swingToBothNeighbours(centreMidi));
+    return vibrato_.confidence()
+        * std::clamp((kTrillMinSwing - swing) / (kTrillMinSwing - kVibratoMaxSwing), 0.0f, 1.0f);
+}
+
 float TuneEngine::correctionRatio() const
 {
     // Add the vibrato back as it will be once the correction takes effect:
@@ -113,7 +128,7 @@ float TuneEngine::correctionRatio() const
     const auto smootherLag = std::atan(smootherPhase) / vibrato_.angularRate();
     const auto smootherGain = std::sqrt(1.0f + smootherPhase * smootherPhase);
     const auto slowness = parameters_.retuneTimeMs / kVibratoHalfFlattenMs;
-    const auto predictedVibrato = vibrato_.confidence() * smootherGain / (1.0f + slowness * slowness)
+    const auto predictedVibrato = vibratoTrust_ * smootherGain / (1.0f + slowness * slowness)
         * vibrato_.predictOffsetCents(detectionLagSeconds_ + smootherLag);
     const auto pitchCents = steadyCents_ + predictedVibrato;
 
@@ -150,14 +165,13 @@ void TuneEngine::runControlHop()
         // Split off tracked vibrato so it neither flips the target note nor
         // gets corrected late. With no regular vibrato, steadyCents is simply
         // the detected pitch.
-        const auto vibratoTrust = vibrato_.confidence();
-        const auto steadyCents = inputCents - vibratoTrust * vibrato_.offsetCents();
+        vibratoTrust_ = vibratoTrust();
+        const auto steadyCents = inputCents - vibratoTrust_ * vibrato_.offsetCents();
         const auto mappedHz = mapper_.mapFrequency(440.0f * std::exp2(steadyCents / 1200.0f));
         if (mappedHz > 0.0f) {
             const auto mappedNote = mapper_.lastMappedMidiNote();
             if (mappedNote != previousMappedNote_) {
                 smoother_.beginNoteTransition();
-                vibrato_.recentre(steadyCents);
                 // Re-seed the slow vibrato tracker on note changes so legato
                 // interval glides do not overshoot the new target note.
                 slowInputCents_ = steadyCents;
