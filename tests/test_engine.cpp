@@ -424,6 +424,27 @@ void testShortDropoutHoldsCorrection()
     FT_EXPECT_TRUE(centsAfterLongNoise < 1.0f);
 }
 
+// The 1080 Hz harmonic lies above the detector's range, so it must not veto the
+// in-range 540 Hz fundamental. Whether its lag is a candidate at all depends on
+// the decimated analysis rate, hence the sweep.
+void testOutOfRangeHarmonicDoesNotVetoFundamental()
+{
+    for (auto rate : { 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0 }) {
+        std::vector<float> input(static_cast<std::size_t>(rate * 0.3));
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            const auto t = static_cast<double>(i) / rate;
+            input[i] = 0.4f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 1080.0 * t)
+                + 0.176 * std::sin(2.0 * std::numbers::pi * 540.0 * t));
+        }
+        std::vector<float> output(input.size());
+        simplelivetune::engine::TuneEngine engine;
+        engine.prepare(rate, 64);
+        engine.setParameters({});
+        engine.process(input.data(), output.data(), static_cast<int>(input.size()));
+        FT_EXPECT_NEAR(centsBetween(engine.lastDetectedPitchHz(), 540.0f), 0.0f, 20.0f);
+    }
+}
+
 void testEmptyCustomScaleFallsBackToUnity()
 {
     simplelivetune::dsp::ScaleMapper mapper;
@@ -449,5 +470,6 @@ int main()
     testSmoothBypassToggle();
     testVibratoLegatoNoOvershoot();
     testShortDropoutHoldsCorrection();
+    testOutOfRangeHarmonicDoesNotVetoFundamental();
     testEmptyCustomScaleFallsBackToUnity();
 }
