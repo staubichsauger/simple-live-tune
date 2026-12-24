@@ -114,8 +114,9 @@ simple-live-tune/
   oscillation from its value extrapolated past both lags.
 - Confidence falls to 0 when the oscillation does not predict the input well;
   the engine then uses the raw detected pitch.
-- An oscillation wide enough to reach the allowed notes on both sides of its
-  centre is treated as a trill, not vibrato, and also uses the raw pitch.
+- An oscillation centred between two allowed notes and swinging from one to the
+  other (within ~25 cents) is treated as a trill, not vibrato, and also uses the
+  raw pitch.
 
 ### 3.3 RatioSmoother
 - Works in **log-pitch (cents)** domain: `smoothed += α * (target − smoothed)`.

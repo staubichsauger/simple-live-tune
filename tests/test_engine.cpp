@@ -189,50 +189,71 @@ void testVibratoStaysInPhaseThroughDropout()
     FT_EXPECT_TRUE(maxResidualCents < 20.0);
 }
 
-// A trill is an oscillation between two notes, not vibrato around the pitch
-// halfway between them, so its interval must survive.
-void testTrillKeepsItsInterval()
+// Sings an oscillation between two pitches (cents above A4) and returns the
+// interval left between them after correction. Steepness 1 is a rounded
+// movement, 10 is stepped.
+double measureOscillationInterval(double lowerCents, double upperCents, double steepness,
+    const simplelivetune::engine::TuneParameters& params = {})
 {
-    constexpr auto trillHz = 5.0;
-    for (auto intervalCents : { 100.0, 200.0 }) {
-        for (auto steepness : { 1.0, 10.0 }) { // rounded and stepped trills
-            const auto trillCents = [&](double t) {
-                return 0.5 * intervalCents
-                    * (1.0 + std::tanh(steepness * std::sin(2.0 * std::numbers::pi * trillHz * t)) / std::tanh(steepness));
-            };
-            std::vector<float> input(static_cast<std::size_t>(sampleRate * 3.0));
-            double phase = 0.0;
-            for (std::size_t i = 0; i < input.size(); ++i) {
-                phase += 2.0 * std::numbers::pi * 440.0 * std::exp2(trillCents(static_cast<double>(i) / sampleRate) / 1200.0) / sampleRate;
-                input[i] = 0.4f * static_cast<float>(std::sin(phase));
-            }
+    constexpr auto rateHz = 5.0;
+    const auto inputCents = [&](double t) {
+        const auto shape = std::tanh(steepness * std::sin(2.0 * std::numbers::pi * rateHz * t)) / std::tanh(steepness);
+        return 0.5 * (lowerCents + upperCents) + 0.5 * (upperCents - lowerCents) * shape;
+    };
+    std::vector<float> input(static_cast<std::size_t>(sampleRate * 3.0));
+    double phase = 0.0;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        phase += 2.0 * std::numbers::pi * 440.0 * std::exp2(inputCents(static_cast<double>(i) / sampleRate) / 1200.0) / sampleRate;
+        input[i] = 0.4f * static_cast<float>(std::sin(phase));
+    }
 
-            simplelivetune::engine::TuneEngine engine;
-            engine.prepare(sampleRate, 64);
-            engine.setParameters({});
-            std::vector<float> output(input.size());
-            // Average corrected pitch around the middle of each upper and lower note.
-            double upperSum = 0.0, lowerSum = 0.0;
-            int upperCount = 0, lowerCount = 0;
-            for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
-                engine.process(input.data() + pos, output.data() + pos, 64);
-                const auto t = static_cast<double>(pos + 64) / sampleRate;
-                if (t < 1.0)
-                    continue;
-                const auto cents = trillCents(t) + 1200.0 * std::log2(static_cast<double>(engine.currentRatio()));
-                const auto cycle = t * trillHz - std::floor(t * trillHz);
-                if (std::abs(cycle - 0.25) < 0.05) {
-                    upperSum += cents;
-                    ++upperCount;
-                } else if (std::abs(cycle - 0.75) < 0.05) {
-                    lowerSum += cents;
-                    ++lowerCount;
-                }
-            }
-            FT_EXPECT_TRUE(upperCount > 0 && lowerCount > 0);
-            FT_EXPECT_TRUE(upperSum / upperCount - lowerSum / lowerCount > 0.6 * intervalCents);
+    simplelivetune::engine::TuneEngine engine;
+    engine.prepare(sampleRate, 64);
+    engine.setParameters(params);
+    std::vector<float> output(input.size());
+    // Average corrected pitch around the middle of each upper and lower note.
+    double upperSum = 0.0, lowerSum = 0.0;
+    int upperCount = 0, lowerCount = 0;
+    for (std::size_t pos = 0; pos + 64 <= input.size(); pos += 64) {
+        engine.process(input.data() + pos, output.data() + pos, 64);
+        const auto t = static_cast<double>(pos + 64) / sampleRate;
+        if (t < 1.0)
+            continue;
+        const auto cents = inputCents(t) + 1200.0 * std::log2(static_cast<double>(engine.currentRatio()));
+        const auto cycle = t * rateHz - std::floor(t * rateHz);
+        if (std::abs(cycle - 0.25) < 0.05) {
+            upperSum += cents;
+            ++upperCount;
+        } else if (std::abs(cycle - 0.75) < 0.05) {
+            lowerSum += cents;
+            ++lowerCount;
         }
     }
+    FT_EXPECT_TRUE(upperCount > 0 && lowerCount > 0);
+    return upperSum / upperCount - lowerSum / lowerCount;
+}
+
+// A trill is an oscillation between two notes, not vibrato around the pitch
+// halfway between them, so its interval must survive, also when sung off pitch.
+void testTrillKeepsItsInterval()
+{
+    for (auto intervalCents : { 100.0, 200.0 })
+        for (auto steepness : { 1.0, 10.0 })
+            for (auto detuneCents : { -25.0, 0.0, 20.0, 25.0 })
+                FT_EXPECT_TRUE(measureOscillationInterval(detuneCents, detuneCents + intervalCents, steepness)
+                    > 0.6 * intervalCents);
+}
+
+// Deep vibrato around a scale note with unequal neighbours (E: D below, F above)
+// must be flattened the same way whichever side of the note its centre is on.
+void testDeepVibratoIsContinuousAcrossScaleNotes()
+{
+    simplelivetune::engine::TuneParameters params;
+    params.scale = simplelivetune::dsp::ScaleType::Major;
+    for (auto noteCents : { 200.0, 700.0 }) // B4 and E5 in C major
+        for (auto offsetCents : { -15.0, -0.4, 0.4, 15.0 })
+            FT_EXPECT_TRUE(measureOscillationInterval(
+                noteCents + offsetCents - 90.0, noteCents + offsetCents + 90.0, 1.0, params) < 80.0);
 }
 
 // 430 Hz is ~-40 cents from A4. With a 10-cent tolerance the output should
@@ -510,6 +531,7 @@ int main()
     testToleranceDoesNotDoublePreservedVibrato();
     testVibratoStaysInPhaseThroughDropout();
     testTrillKeepsItsInterval();
+    testDeepVibratoIsContinuousAcrossScaleNotes();
     testTuneTolerance();
     testBlockSizeIndependence();
     testRepeatedUnchangedParametersPreserveOutput();

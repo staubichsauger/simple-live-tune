@@ -14,10 +14,6 @@ constexpr auto kBypassFadeSeconds = 0.008;
 // Retune time at which half of a tracked vibrato is still flattened; slower
 // settings progressively leave it to the singer.
 constexpr auto kVibratoHalfFlattenMs = 40.0f;
-// Oscillation depth relative to the swing that touches both neighbouring notes:
-// vibrato below the first bound, a trill above the second.
-constexpr auto kVibratoMaxSwing = 0.70f;
-constexpr auto kTrillMinSwing = 0.82f;
 constexpr auto kAnalysisFilterLagSeconds = 0.0005;
 }
 
@@ -110,12 +106,16 @@ void TuneEngine::setParameters(const TuneParameters& parameters)
 
 float TuneEngine::vibratoTrust() const
 {
-    // An oscillation that reaches the allowed notes on both sides of its centre
-    // is a trill; treating it as vibrato would flatten it to a note in between.
+    // A trill oscillates too, but treating it as vibrato would flatten it to a
+    // pitch between its two notes.
     const auto centreMidi = 69.0f + vibrato_.centreCents() / 100.0f;
-    const auto swing = vibrato_.depthCents() / (100.0f * mapper_.swingToBothNeighbours(centreMidi));
+    // The detector averages over its window, which makes fast movement read
+    // shallower than it is. (The cap only matters below ~6 kHz sample rate.)
+    const auto halfWindowPhase = std::min(0.5f * std::numbers::pi_v<float>, 0.5f * vibrato_.angularRate()
+        * static_cast<float>(static_cast<double>(detectorWindow_) / analysisSampleRate_));
+    const auto depthCents = vibrato_.depthCents() * halfWindowPhase / std::sin(halfWindowPhase);
     return vibrato_.confidence()
-        * std::clamp((kTrillMinSwing - swing) / (kTrillMinSwing - kVibratoMaxSwing), 0.0f, 1.0f);
+        * (1.0f - mapper_.trillLikelihood(centreMidi, depthCents / 100.0f));
 }
 
 float TuneEngine::correctionRatio() const

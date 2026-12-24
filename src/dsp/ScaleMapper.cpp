@@ -7,6 +7,14 @@
 namespace simplelivetune::dsp {
 
 namespace {
+constexpr auto kMaxTrillReach = 4; // semitones either side of the centre
+
+// Linear ramp: 0 at zeroAt, 1 at oneAt, clamped beyond.
+float fade(float value, float zeroAt, float oneAt)
+{
+    return std::clamp((value - zeroAt) / (oneAt - zeroAt), 0.0f, 1.0f);
+}
+
 float midiToHz(int midiNote)
 {
     return 440.0f * std::pow(2.0f, (static_cast<float>(midiNote) - 69.0f) / 12.0f);
@@ -86,16 +94,29 @@ float ScaleMapper::mapFrequency(float f0Hz)
     return midiToHz(nearest);
 }
 
-float ScaleMapper::swingToBothNeighbours(float midiNote) const
+float ScaleMapper::trillLikelihood(float centreMidiNote, float depthSemitones) const
 {
-    const auto base = static_cast<int>(std::floor(midiNote));
-    auto below = base;
-    while (below > base - 12 && !isAllowedMidi(below))
-        --below;
-    auto above = base + 1;
-    while (above < base + 12 && !isAllowedMidi(above))
-        ++above;
-    return std::max(midiNote - static_cast<float>(below), static_cast<float>(above) - midiNote);
+    // Tolerances leave room for off-pitch singing and for stepped trills, whose
+    // tracked depth exceeds half their interval. The lower depth bound is tight
+    // so that ordinary vibrato sung off pitch is not taken for a trill.
+    const auto base = static_cast<int>(std::floor(centreMidiNote));
+    auto likelihood = 0.0f;
+    for (int lower = base - kMaxTrillReach; lower <= base + 1; ++lower) {
+        if (!isAllowedMidi(lower))
+            continue;
+        for (int upper = lower + 1; upper <= base + kMaxTrillReach + 1; ++upper) {
+            if (!isAllowedMidi(upper))
+                continue;
+            const auto halfInterval = 0.5f * static_cast<float>(upper - lower);
+            const auto offCentre = std::abs(centreMidiNote - 0.5f * static_cast<float>(lower + upper));
+            const auto relativeDepth = depthSemitones / halfInterval;
+            likelihood = std::max(likelihood, std::min({
+                fade(offCentre, 0.32f, 0.26f),
+                fade(relativeDepth, 0.85f, 0.95f),
+                fade(relativeDepth, 1.50f, 1.35f) }));
+        }
+    }
+    return likelihood;
 }
 
 float ScaleMapper::targetRatio(float f0Hz)
