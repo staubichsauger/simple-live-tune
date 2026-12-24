@@ -23,6 +23,11 @@ constexpr auto kSettledChangeCents = 15.0f;
 constexpr auto kSilenceSeconds = 0.008;
 // One period of the slowest tracked oscillation.
 constexpr auto kTrillWindowSeconds = 0.250;
+// An oscillation this square and deep rests on its notes, unlike vibrato.
+constexpr auto kSmoothShape = 0.57f; // a sine measures 0.44-0.56 in the window
+constexpr auto kSteppedShape = 0.64f;
+constexpr auto kSteppedMinDepthCents = 30.0f;
+constexpr auto kSteppedFullDepthCents = 40.0f;
 constexpr auto kAnalysisFilterLagSeconds = 0.0005;
 }
 
@@ -134,8 +139,12 @@ float TuneEngine::vibratoTrust() const
         * static_cast<float>(static_cast<double>(detectorWindow_) / analysisSampleRate_));
     const auto depthCents = 0.5f * (pitchRange_.high() - pitchRange_.low())
         * halfWindowPhase / std::sin(halfWindowPhase);
-    return vibrato_.confidence()
-        * (1.0f - mapper_.trillLikelihood(69.0f + centreCents / 100.0f, depthCents / 100.0f));
+    const auto matchesNotes = mapper_.trillLikelihood(69.0f + centreCents / 100.0f, depthCents / 100.0f);
+    // Sung notes need not match the scale to be notes: a trill whose notes are
+    // off in opposite directions shows only in its stepped shape.
+    const auto stepped = std::clamp((pitchRange_.squareness() - kSmoothShape) / (kSteppedShape - kSmoothShape), 0.0f, 1.0f)
+        * std::clamp((depthCents - kSteppedMinDepthCents) / (kSteppedFullDepthCents - kSteppedMinDepthCents), 0.0f, 1.0f);
+    return vibrato_.confidence() * (1.0f - matchesNotes) * (1.0f - stepped);
 }
 
 void TuneEngine::updateCorrection(float steadyCents, float noteCents)

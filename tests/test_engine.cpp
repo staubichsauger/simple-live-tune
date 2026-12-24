@@ -344,6 +344,13 @@ void testTrillKeepsItsInterval()
                 for (auto rateHz : { 4.5, 5.5, 6.5, 7.5, 8.5 })
                     FT_EXPECT_TRUE(measureOscillationInterval(
                         detuneCents, detuneCents + intervalCents, steepness, {}, rateHz) > 0.75 * intervalCents);
+
+    // Stepped trills also survive when both notes are off towards each other.
+    for (auto intervalCents : { 200.0, 300.0 })
+        for (auto squeezeCents : { 15.0, 20.0 })
+            for (auto rateHz : { 4.5, 5.0, 5.5, 6.0, 6.5 })
+                FT_EXPECT_TRUE(measureOscillationInterval(
+                    squeezeCents, intervalCents - squeezeCents, 10.0, {}, rateHz) > 0.6 * intervalCents);
 }
 
 // Deep vibrato around a scale note with unequal neighbours (E: D below, F above)
